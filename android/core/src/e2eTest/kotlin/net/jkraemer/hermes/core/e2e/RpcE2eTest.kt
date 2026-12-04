@@ -15,6 +15,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcConnection
+import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +76,7 @@ class RpcE2eTest {
         rpc.call("prompt.submit", buildJsonObject {
             put("session_id", live)
             put("text", "Reply with exactly the word: pong")
+            put("submission_id", UUID.randomUUID().toString())
         })
 
         // The turn produces events whether or not a model answers (an error ends it).

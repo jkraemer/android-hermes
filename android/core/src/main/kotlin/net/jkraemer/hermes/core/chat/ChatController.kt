@@ -31,6 +31,7 @@ import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcFrame
 import net.jkraemer.hermes.core.rpc.userMessage
 import java.time.Instant
+import java.util.UUID
 
 /** The part of the RPC connection the chat needs; lets tests drive the controller without a socket. */
 interface RpcPeer {
@@ -44,6 +45,13 @@ interface RpcPeer {
 class AnswerRefusedException(requestId: String) : Exception("Request $requestId is not open")
 
 /**
+ * The `source` the app creates its chats with. Hermes tailors the model's output hints to it:
+ * `cli` says Markdown does not render, `gui` promises widgets the app cannot show; `tui` fits
+ * a plain, Markdown-capable text surface.
+ */
+private const val APP_SURFACE = "tui"
+
+/**
  * One chat session: loads or creates it, keeps [state] up to date from the connection's events
  * and server requests, and sends prompts and answers. It subscribes on construction because the
  * connection does not replay events or requests to late collectors.
@@ -52,6 +60,7 @@ class ChatController(
     private val peer: RpcPeer,
     scope: CoroutineScope,
     private val log: HermesLog = HermesLog.None,
+    private val newSubmissionId: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Instant = Instant::now,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -109,7 +118,7 @@ class ChatController(
     }
 
     suspend fun startNew() {
-        adopt(peer.call("session.create").jsonObject, null)
+        adopt(peer.call("session.create", buildJsonObject { put("source", APP_SURFACE) }).jsonObject, null)
     }
 
     suspend fun send(text: String) = submit(text)
@@ -122,6 +131,7 @@ class ChatController(
             peer.call("prompt.submit", buildJsonObject {
                 put("session_id", live)
                 put("text", text)
+                put("submission_id", newSubmissionId())
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e

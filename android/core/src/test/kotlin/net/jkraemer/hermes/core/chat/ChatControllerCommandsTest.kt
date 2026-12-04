@@ -42,7 +42,8 @@ class ChatControllerCommandsTest {
         val peer = FakePeer()
         peer.on("session.create", SESSION)
         peer.on("prompt.submit", "{}")
-        val chat = ChatController(peer, backgroundScope) { NOW }
+        var submissions = 0
+        val chat = ChatController(peer, backgroundScope, newSubmissionId = { "s${++submissions}" }) { NOW }
         chat.startNew()
         block(peer, chat)
     }
@@ -154,7 +155,7 @@ class ChatControllerCommandsTest {
         assertEquals(CommandOutcome.Done, chat.run("/arxiv llm agents"))
         assertEquals(listOf("slash.exec", "command.dispatch", "prompt.submit"), peer.methods())
         assertEquals(obj("""{"session_id":"live1","name":"arxiv","arg":"llm agents"}"""), peer.calls.first { it.first == "command.dispatch" }.second)
-        assertEquals(obj("""{"session_id":"live1","text":"LONG SKILL PROMPT"}"""), peer.calls.last().second)
+        assertEquals(obj("""{"session_id":"live1","text":"LONG SKILL PROMPT","submission_id":"s1"}"""), peer.calls.last().second)
         assertEquals(listOf(ChatItem.User("/arxiv llm agents", displayKind = "skill_invocation")), chat.items())
     }
 
@@ -163,7 +164,7 @@ class ChatControllerCommandsTest {
         peer.on("slash.exec", """{"type":"send","message":"m","notice":"n"}""")
         chat.run("/context")
         assertEquals(listOf(ChatItem.Notice("n"), ChatItem.User("m")), chat.items())
-        assertEquals(obj("""{"session_id":"live1","text":"m"}"""), peer.calls.last().second)
+        assertEquals(obj("""{"session_id":"live1","text":"m","submission_id":"s1"}"""), peer.calls.last().second)
     }
 
     @Test
@@ -171,7 +172,7 @@ class ChatControllerCommandsTest {
         peer.on("slash.exec", """{"type":"send","message":"LONG PROMPT","display":"/context"}""")
         chat.run("/context")
         assertEquals(listOf(ChatItem.User("/context")), chat.items())
-        assertEquals(obj("""{"session_id":"live1","text":"LONG PROMPT"}"""), peer.calls.last().second)
+        assertEquals(obj("""{"session_id":"live1","text":"LONG PROMPT","submission_id":"s1"}"""), peer.calls.last().second)
     }
 
     @Test

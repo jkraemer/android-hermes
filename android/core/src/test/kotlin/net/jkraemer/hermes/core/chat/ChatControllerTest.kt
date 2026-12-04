@@ -60,7 +60,8 @@ class ChatControllerTest {
     private fun test(block: suspend kotlinx.coroutines.test.TestScope.(FakePeer, ChatController) -> Unit) =
         runTest(UnconfinedTestDispatcher()) {
             val peer = FakePeer()
-            block(peer, ChatController(peer, backgroundScope, log = { logLines += it }) { NOW })
+            var submissions = 0
+            block(peer, ChatController(peer, backgroundScope, log = { logLines += it }, newSubmissionId = { "s${++submissions}" }) { NOW })
         }
 
     /** Like [test], but [setUp] scripts the peer before the controller sees the connection ready. */
@@ -208,8 +209,33 @@ class ChatControllerTest {
 
         assertEquals(listOf<ChatItem>(ChatItem.User("hello")), itemsAtSubmit)
         assertEquals("prompt.submit", peer.calls.last().first)
-        assertEquals(obj("""{"session_id":"live1","text":"hello"}"""), peer.calls.last().second)
+        assertEquals(obj("""{"session_id":"live1","text":"hello","submission_id":"s1"}"""), peer.calls.last().second)
         assertTrue(chat.state.value.running)
+    }
+
+    @Test fun startNewCreatesATuiSession() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+
+        chat.startNew()
+
+        assertEquals(obj("""{"source":"tui"}"""), peer.calls.single { it.first == "session.create" }.second)
+    }
+
+    @Test fun everySendCarriesItsOwnSubmissionId() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        peer.on("prompt.submit", "{}")
+        chat.startNew()
+
+        chat.send("one")
+        chat.send("two")
+
+        assertEquals(
+            listOf(
+                obj("""{"session_id":"live1","text":"one","submission_id":"s1"}"""),
+                obj("""{"session_id":"live1","text":"two","submission_id":"s2"}"""),
+            ),
+            peer.calls.filter { it.first == "prompt.submit" }.map { it.second },
+        )
     }
 
     @Test fun answerApprovalSendsWireChoice() = test { peer, chat ->

@@ -95,7 +95,7 @@ class ChatViewModel(
     // Everything this chat runs hangs off one job so close() can stop it all, the open in flight included.
     private val work = SupervisorJob(viewModelScope.coroutineContext[Job])
     private val scope = viewModelScope + work
-    private val controller = ChatController(peer, scope, log, clock)
+    private val controller = ChatController(peer, scope, log, clock = clock)
 
     private val visible = MutableStateFlow(false)
 
