@@ -52,7 +52,8 @@ class ChatControllerCommandsTest {
 
     private val defaults = RecordingModelDefaults()
 
-    private suspend fun ChatController.run(text: String) = runCommand(parseSlashCommand(text)!!, CATALOG, defaults.defaults)
+    private suspend fun ChatController.run(text: String, defaults: RecordingModelDefaults = this@ChatControllerCommandsTest.defaults) =
+        runCommand(parseSlashCommand(text)!!, CATALOG, defaults.defaults)
 
     private fun FakePeer.methods() = calls.map { it.first }.filter { it != "session.create" }
 
@@ -114,6 +115,36 @@ class ChatControllerCommandsTest {
         assertEquals(obj("""{"model":"m","provider":"p"}"""), peer.calls.last().second["payload"])
         assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
         assertEquals(listOf(ChatItem.Notice("Model: m (global)")), chat.items())
+    }
+
+    @Test
+    fun globalPickWithoutAKnownProviderLeavesTheDefault() = test { peer, chat ->
+        peer.on("session.mutate", """{"status":"deferred","model":"gpt-5","revision":1,"execution_generation":0}""")
+
+        assertEquals(CommandOutcome.Done, chat.run("/model gpt-5 --global"))
+
+        assertTrue(defaults.mains().isEmpty())
+        assertEquals(
+            listOf(
+                ChatItem.Notice("Model: gpt-5 from the next message"),
+                ChatItem.Notice("Default model unchanged: add --provider <name> to set it"),
+            ),
+            chat.items(),
+        )
+    }
+
+    @Test
+    fun aFailedDefaultShowsTheSessionSwitchFirst() = test { peer, chat ->
+        val refusing = RecordingModelDefaults("""{"ok":false,"confirm_required":true,"confirm_message":"costly"}""")
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"m","provider":"p"}""")
+
+        assertEquals(CommandOutcome.Done, chat.run("/model m --provider p --global", refusing))
+
+        assertEquals(listOf(ModelRef(provider = "p", model = "m")), refusing.mains())
+        assertEquals(
+            listOf(ChatItem.Notice("Model: m (session)"), ChatItem.Error("Couldn't set the default model: costly")),
+            chat.items(),
+        )
     }
 
     @Test

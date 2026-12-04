@@ -70,26 +70,10 @@ private suspend fun ChatController.setTitle(title: String): CommandOutcome {
     return CommandOutcome.Done
 }
 
+/** Typed `/model` tells the chat what it did itself; one that needs the user's go-ahead first asks the screen for it. */
 private suspend fun ChatController.runModel(args: String, defaults: ModelDefaults): CommandOutcome {
     val switch = runModelCommand(args, defaults)
-    if (switch is ModelSwitch.NeedsConfirmation) return CommandOutcome.ConfirmModel(args, switch.message, switch.confirm)
-    showModelSwitch(switch)
-    return CommandOutcome.Done
-}
-
-/** Tells the chat what a `/model` switch did; one that still [ModelSwitch.NeedsConfirmation] has nothing to tell yet. */
-fun ChatController.showModelSwitch(switch: ModelSwitch) {
-    when (switch) {
-        is ModelSwitch.Applied -> {
-            show(ChatItem.Notice("Model: ${switch.model}" + if (switch.scope.isEmpty()) "" else " (${switch.scope})"))
-            switch.warning?.let { show(ChatItem.Notice(it)) }
-        }
-        is ModelSwitch.Deferred -> {
-            show(ChatItem.Notice("Model: ${switch.model} from the next message"))
-            switch.warning?.let { show(ChatItem.Notice(it)) }
-        }
-        is ModelSwitch.NeedsConfirmation -> Unit
-    }
+    return if (switch is ModelSwitch.NeedsConfirmation) CommandOutcome.ConfirmModel(args, switch.message, switch.confirm) else CommandOutcome.Done
 }
 
 private suspend fun ChatController.runOption(key: String, arg: String) {

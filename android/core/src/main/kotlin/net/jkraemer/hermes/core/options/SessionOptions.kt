@@ -1,5 +1,6 @@
 package net.jkraemer.hermes.core.options
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -8,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.ChatInput
+import net.jkraemer.hermes.core.chat.ChatItem
 
 /**
  * What a chat session runs on. [reasoning] is "" for Hermes' default and "none" for off. [yolo] is what Hermes
@@ -86,24 +88,42 @@ suspend fun ChatController.switchModel(ref: ModelRef, confirm: String? = null): 
     modelSwitch(mutateModel(ref.model, ref.provider, confirm), ref.provider, SESSION_SCOPE)
 
 /**
- * Typed `/model <args>`, with [args] `<model> [--provider <p>] [--global|--session]`. The session switches in every
- * case; `--global` also makes the model Hermes' default through [defaults], with the provider Hermes resolved for
- * the session when none was typed. [confirm] is as for [switchModel].
+ * Typed `/model <args>`, with [args] `<model> [--provider <p>] [--global|--session]`, which tells the chat what it
+ * did. The session switches in every case; `--global` also makes the model Hermes' default through [defaults], with
+ * the provider Hermes resolved for the session when none was typed. Hermes needs a provider for its default, so
+ * without one the default stays as it was. The chat shows what became of the session before what became of the
+ * default, so a refused default does not read as a failed switch. [confirm] is as for [switchModel]; a switch that
+ * still needs confirmation tells the chat nothing yet.
  */
 suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults, confirm: String? = null): ModelSwitch {
     val words = args.trim().split(WHITESPACE).filter { it.isNotEmpty() }
     val providerAt = words.indexOf(PROVIDER_FLAG)
-    val provider = if (providerAt >= 0) words.getOrNull(providerAt + 1) else null
+    val typedProvider = if (providerAt >= 0) words.getOrNull(providerAt + 1) else null
     val global = GLOBAL_FLAG in words
     val model = words.filterIndexed { i, word ->
         word != GLOBAL_FLAG && word != SESSION_FLAG && (providerAt < 0 || i !in providerAt..providerAt + 1)
     }.joinToString(" ")
     require(model.isNotEmpty()) { "Usage: /model <model> [--provider <provider>] [--global]" }
-    val result = mutateModel(model, provider, confirm)
-    val switch = modelSwitch(result, provider, if (global) GLOBAL_SCOPE else SESSION_SCOPE)
-    if (global && switch !is ModelSwitch.NeedsConfirmation) {
-        defaults.setMain(ModelRef(provider = provider ?: result.text("provider").orEmpty(), model = result.text("model") ?: model))
+    val result = mutateModel(model, typedProvider, confirm)
+    val sessionSwitch = modelSwitch(result, typedProvider, SESSION_SCOPE)
+    if (sessionSwitch is ModelSwitch.NeedsConfirmation) return sessionSwitch
+    val provider = typedProvider ?: result.text("provider")?.takeIf { it.isNotBlank() }
+    if (!global || provider == null) {
+        showModelSwitch(sessionSwitch)
+        if (global) show(ChatItem.Notice("Default model unchanged: add $PROVIDER_FLAG <name> to set it"))
+        return sessionSwitch
     }
+    val switch = try {
+        defaults.setMain(ModelRef(provider = provider, model = result.text("model") ?: model))
+        if (sessionSwitch is ModelSwitch.Applied) sessionSwitch.copy(scope = GLOBAL_SCOPE) else sessionSwitch
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        showModelSwitch(sessionSwitch)
+        show(ChatItem.Error("Couldn't set the default model: ${e.message ?: e.javaClass.simpleName}"))
+        return sessionSwitch
+    }
+    showModelSwitch(switch)
     return switch
 }
 
@@ -191,6 +211,23 @@ private fun ChatController.modelSwitch(result: JsonObject, provider: String?, sc
     applyOptions(OptionsPatch(model = model, provider = result.text("provider") ?: provider))
     return if (status == "deferred") ModelSwitch.Deferred(warning, model) else ModelSwitch.Applied(warning, model, scope)
 }
+
+/** Tells the chat what a typed `/model` switch did. */
+private fun ChatController.showModelSwitch(switch: ModelSwitch) {
+    when (switch) {
+        is ModelSwitch.Applied -> {
+            show(ChatItem.Notice("Model: ${switch.model}" + if (switch.scope.isEmpty()) "" else " (${switch.scope})"))
+            switch.warning?.let { show(ChatItem.Notice(it)) }
+        }
+        is ModelSwitch.Deferred -> {
+            show(ChatItem.Notice("Model: ${switch.model} from the next message"))
+            switch.warning?.let { show(ChatItem.Notice(it)) }
+        }
+        is ModelSwitch.NeedsConfirmation -> Unit
+    }
+}
+
+private fun ChatController.show(item: ChatItem) = feed(ChatInput.ItemAdded(item))
 
 private fun ChatController.sessionParams(key: String, value: String) = buildJsonObject {
     put("key", key)

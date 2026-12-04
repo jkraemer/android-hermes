@@ -35,7 +35,6 @@ import net.jkraemer.hermes.core.commands.CommandOutcome
 import net.jkraemer.hermes.core.commands.commandCatalog
 import net.jkraemer.hermes.core.commands.parseSlashCommand
 import net.jkraemer.hermes.core.commands.runCommand
-import net.jkraemer.hermes.core.commands.showModelSwitch
 import net.jkraemer.hermes.core.options.ModelCatalog
 import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.options.ModelRef
@@ -370,12 +369,12 @@ class ChatViewModel(
         _effect.value = null
     }
 
-    /** Makes the switch the user confirmed and tells the chat what it did, as the first attempt would have. */
+    /** Makes the switch the user confirmed; a typed one tells the chat what it did, one from the sheet is reported there. */
     fun confirmModel() {
         val pending = _pendingConfirmation.getAndUpdate { null } ?: return
         launchGuarded(if (pending.inChat) "Couldn't switch the model" else "Couldn't change the model") {
             val switch = pending.retry(pending.confirm)
-            if (pending.inChat) controller.showModelSwitch(switch) else reportSwitch(switch, pending.retry)
+            if (!pending.inChat) reportSwitch(switch, pending.retry)
         }
     }
 
