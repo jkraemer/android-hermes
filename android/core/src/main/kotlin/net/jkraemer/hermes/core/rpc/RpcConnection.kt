@@ -192,9 +192,8 @@ class RpcConnection(
             } catch (e: TimeoutCancellationException) {
                 throw IOException("Timed out waiting for gateway.ready")
             }
-            call("client.capabilities", buildJsonObject { put("server_requests", true) })
             synchronized(lock) {
-                // The socket may have dropped or the connection been closed since the response.
+                // The socket may have dropped or the connection been closed since gateway.ready.
                 if (current !== link || closed) throw IOException("Connection closed")
                 link.established = true
                 setState(ConnectionState.Ready)

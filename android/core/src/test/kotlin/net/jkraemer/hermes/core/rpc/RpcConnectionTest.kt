@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -108,15 +109,12 @@ class RpcConnectionTest {
         server.shutdown()
     }
 
-    /** Queues one WebSocket upgrade; capabilities are answered unless [answerCapabilities] is false. */
+    /** Queues one WebSocket upgrade. */
     private fun enqueueSocket(
-        answerCapabilities: Boolean = true,
         sendReady: Boolean = true,
         onRequest: FakeGatewaySocket.(id: JsonElement, method: String, params: JsonObject) -> Unit = { _, _, _ -> },
     ): FakeGatewaySocket {
-        val socket = FakeGatewaySocket(sendReady) { id, method, params ->
-            if (method == "client.capabilities" && answerCapabilities) reply(id) else onRequest(id, method, params)
-        }
+        val socket = FakeGatewaySocket(sendReady, onRequest)
         sockets += socket
         server.enqueue(MockResponse().withWebSocketUpgrade(socket))
         return socket
@@ -150,21 +148,15 @@ class RpcConnectionTest {
     }
 
     @Test
-    fun readyAfterGatewayReadyAndCapabilities() {
-        val socket = enqueueSocket(answerCapabilities = false) { _, _, _ -> }
+    fun handshakeAnnouncesNoCapabilities() {
+        // The app answers no server requests, so it must not tell Hermes it does.
+        val socket = enqueueSocket()
         val connection = newConnection()
 
-        runBlocking {
-            val connecting = scope.async { connection.connect() }
-            val capabilities = socket.nextRequest("client.capabilities")
-            assertEquals(buildJsonObject { put("server_requests", true) }, capabilities["params"])
-            assertEquals(ConnectionState.Connecting, connection.state.value)
+        await { connection.connect() }
 
-            socket.reply(capabilities.getValue("id"))
-            withTimeout(5_000) { connecting.await() }
-
-            assertEquals(ConnectionState.Ready, connection.state.value)
-        }
+        assertEquals(ConnectionState.Ready, connection.state.value)
+        assertTrue(socket.received.none { it["method"]?.jsonPrimitive?.content == "client.capabilities" })
     }
 
     @Test
@@ -501,7 +493,7 @@ class RpcConnectionTest {
     }
 
     @Test
-    fun capabilitiesWaitForGatewayReady() {
+    fun readyWaitsForGatewayReady() {
         val socket = enqueueSocket(sendReady = false)
         val connection = newConnection()
 
@@ -584,12 +576,14 @@ class RpcConnectionTest {
     }
 
     @Test
-    fun dropRightAfterCapabilitiesIsNotLeftReady() {
-        enqueueSocket(answerCapabilities = false) { id, _, _ ->
-            reply(id)
-            socket.close(1001, "going away")
-        }
+    fun dropRightAfterGatewayReadyIsNotLeftReady() {
+        val socket = enqueueSocket(sendReady = false)
         val connection = newConnection(sleep = { awaitCancellation() })
+        scope.launch {
+            socket.opened.await(5, TimeUnit.SECONDS)
+            socket.sendReady()
+            socket.socket.close(1001, "going away")
+        }
 
         await {
             if (runCatching { connection.connect() }.isSuccess) {
