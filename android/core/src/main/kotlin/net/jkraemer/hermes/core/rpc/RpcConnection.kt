@@ -78,9 +78,6 @@ class RpcConnection(
     private val _events = MutableSharedFlow<RpcFrame.Event>(extraBufferCapacity = 1024)
     override val events: SharedFlow<RpcFrame.Event> = _events.asSharedFlow()
 
-    private val _serverRequests = MutableSharedFlow<RpcFrame.ServerRequest>(extraBufferCapacity = 64)
-    override val serverRequests: SharedFlow<RpcFrame.ServerRequest> = _serverRequests.asSharedFlow()
-
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
 
@@ -249,25 +246,6 @@ class RpcConnection(
         }
     }
 
-    override suspend fun answer(requestId: String, result: JsonObject) {
-        send(buildJsonObject {
-            put("jsonrpc", "2.0")
-            put("id", requestId)
-            put("result", result)
-        })
-    }
-
-    suspend fun reject(requestId: String, code: Int, message: String) {
-        send(buildJsonObject {
-            put("jsonrpc", "2.0")
-            put("id", requestId)
-            put("error", buildJsonObject {
-                put("code", code)
-                put("message", message)
-            })
-        })
-    }
-
     fun close() {
         val cause = IOException("Connection closed")
         synchronized(lock) {
@@ -325,12 +303,9 @@ class RpcConnection(
                 if (frame.type == "gateway.ready") link.ready.complete(Unit)
                 _events.tryEmit(frame)
             }
-            is RpcFrame.ServerRequest ->
-                if (frame.method == "approval" || frame.method == "clarify") {
-                    _serverRequests.tryEmit(frame)
-                } else {
-                    link.webSocket?.send(rejection(frame.id).toString() + "\n")
-                }
+            // Approvals and questions reach the app as prompt events; it answers no server request
+            // (sudo, secret, …), and declining at once spares the agent waiting out its timeout.
+            is RpcFrame.ServerRequest -> link.webSocket?.send(rejection(frame.id).toString() + "\n")
         }
     }
 

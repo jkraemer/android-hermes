@@ -490,50 +490,54 @@ class ChatScreenTest {
 
     @Test
     fun clarifySendEnabledOnlyWhenAnswered() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[
-            {"id":"srq-2","method":"clarify","params":{"session_id":"live1","questions":[
-              {"qid":"q1","question":"Colour?","choices":["red","blue"],"multi_select":false},
-              {"qid":"q2","question":"Sizes?","choices":["a","b"],"multi_select":true}]}}]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[
+            {"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Sizes?","choices":["a","b"],"multi_select":true}]}"""
         show()
-        waitForText("Colour?")
+        waitForText("Sizes?")
 
-        compose.onNodeWithText("Send").assertIsNotEnabled()
-        compose.onNodeWithText("red").performClick()
         compose.onNodeWithText("Send").assertIsNotEnabled()
         compose.onNodeWithText("a").performClick()
         compose.onNodeWithText("Send").assertIsEnabled()
+        compose.onNodeWithText("Other…").performClick()
+        compose.onNodeWithTag("other-c1").performTextInput("c")
 
         compose.onNodeWithText("Send").performClick()
-        compose.waitUntil(10_000) { peer.answers.isNotEmpty() }
-        assertEquals("srq-2", peer.answers.single().first)
+        compose.waitUntil(10_000) { peer.calls.any { it.first == "clarify.respond" } }
+        assertEquals(
+            obj("""{"session_id":"live1","execution_generation":1,"prompt_id":"c1","answer":"a, c"}"""),
+            peer.calls.single { it.first == "clarify.respond" }.second,
+        )
     }
 
     @Test
     fun otherChipTakesFreeText() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[
-            {"id":"srq-2","method":"clarify","params":{"session_id":"live1","questions":[
-              {"qid":"q1","question":"Colour?","choices":["red"],"multi_select":false}]}}]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[
+            {"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Colour?","choices":["red"],"multi_select":false}]}"""
         show()
         waitForText("Colour?")
 
         compose.onNodeWithText("Other…").performClick()
         compose.onNodeWithText("Send").assertIsNotEnabled()
-        compose.onNodeWithTag("other-q1").performTextInput("green")
+        compose.onNodeWithTag("other-c1").performTextInput("green")
         compose.onNodeWithText("Send").assertIsEnabled()
     }
 
     @Test
     fun approvalCardAnswersThroughTheController() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[
-            {"id":"srq-1","method":"approval","params":{"session_id":"live1","request_id":"r1","command":"rm x","choices":["once","deny"]}}]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[
+            {"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"rm x","choices":["once","deny"]}]}"""
+        peer.results["approval.respond"] = """{"status":"resolved","prompt_id":"p1"}"""
         show()
         waitForText("Approval needed")
         assertTrue(needsAnswer.value.contains("stored1"))
 
         compose.onNodeWithText("Allow once").performClick()
 
-        compose.waitUntil(10_000) { peer.answers.isNotEmpty() }
-        assertEquals("srq-1", peer.answers.single().first)
+        compose.waitUntil(10_000) { peer.calls.any { it.first == "approval.respond" } }
+        assertEquals(
+            obj("""{"session_id":"live1","execution_generation":1,"prompt_id":"p1","choice":"once"}"""),
+            peer.calls.single { it.first == "approval.respond" }.second,
+        )
         waitForText("Allowed once")
         compose.waitUntil(10_000) { needsAnswer.value.isEmpty() }
     }

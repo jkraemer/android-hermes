@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
 import net.jkraemer.hermes.core.options.patched
 import net.jkraemer.hermes.core.options.sessionOptionsFrom
 import net.jkraemer.hermes.core.rpc.RpcFrame
@@ -17,43 +18,22 @@ fun reduce(state: ChatState, input: ChatInput): ChatState = when (input) {
     is ChatInput.Transcript -> state.copy(items = transcriptItems(input.messages), running = input.running)
     is ChatInput.UserSent -> state.copy(items = state.items + ChatItem.User(input.text, input.displayKind), running = true)
     is ChatInput.ItemAdded -> state.copy(items = state.items + input.item)
-    is ChatInput.Event -> reduceEvent(state, input.event)
-    is ChatInput.Request -> reduceRequest(state, input.request, input.receivedAt, input.approvalTimeoutSeconds)
-    is ChatInput.Answered -> state.updateCard(input.requestId) { CardStatus.Answered(input.label) }
+    is ChatInput.Event -> reduceEvent(state, input)
+    is ChatInput.Prompt -> addPromptCard(state, input)
+    is ChatInput.Responded -> state.updateCard(input.promptId, ::takesOwnAnswer) { input.status }
     is ChatInput.OptionsRead -> state.copy(options = input.options)
     is ChatInput.OptionsChanged -> state.copy(options = state.options?.patched(input.patch))
-    is ChatInput.OpenRequests -> reconcileCards(state, input.ids, input.cardsAtSend)
 }
 
-/**
- * Hermes emits nothing when another client answers a request, so the list of open requests is
- * the only truth: an open card missing from it was answered elsewhere, and a card this client
- * had marked answered before the call was sent but that is still listed never got its answer
- * through. An answer given after the send may have reached Hermes after it took the list.
- */
-private fun reconcileCards(state: ChatState, openIds: Set<String>, cardsAtSend: Map<String, CardStatus>): ChatState =
-    state.copy(items = state.items.map { item ->
-        val atSend = item.cardRequestId?.let(cardsAtSend::get) ?: return@map item
-        when {
-            item is ChatItem.Approval && item.requestId !in openIds && item.status == CardStatus.Open ->
-                item.copy(status = CardStatus.Cancelled(ANSWERED_ELSEWHERE))
-            item is ChatItem.Clarify && item.requestId !in openIds && item.status == CardStatus.Open ->
-                item.copy(status = CardStatus.Cancelled(ANSWERED_ELSEWHERE))
-            item is ChatItem.Approval && item.requestId in openIds && item.status is CardStatus.Answered && atSend is CardStatus.Answered ->
-                item.copy(status = CardStatus.Open)
-            item is ChatItem.Clarify && item.requestId in openIds && item.status is CardStatus.Answered && atSend is CardStatus.Answered ->
-                item.copy(status = CardStatus.Open)
-            else -> item
-        }
-    })
+/** Hermes' reply to this client's answer is the truth about the prompt; it replaces the guess a settlement event led to. */
+private fun takesOwnAnswer(status: CardStatus): Boolean =
+    status == CardStatus.Open || status == CardStatus.Cancelled(ANSWERED_ELSEWHERE)
 
-private const val ANSWERED_ELSEWHERE = "answered elsewhere"
-
-/** The id of the server request an approval or clarify card answers; null for any other item. */
-private val ChatItem.cardRequestId: String?
+/** The prompt an approval or clarify card answers; null for any other item. */
+private val ChatItem.cardPromptId: String?
     get() = when (this) {
-        is ChatItem.Approval -> requestId
-        is ChatItem.Clarify -> requestId
+        is ChatItem.Approval -> promptId
+        is ChatItem.Clarify -> promptId
         else -> null
     }
 
@@ -84,15 +64,17 @@ private fun transcriptItems(messages: List<JsonObject>): List<ChatItem> {
     return items
 }
 
-private fun reduceEvent(state: ChatState, event: RpcFrame.Event): ChatState {
+private fun reduceEvent(state: ChatState, input: ChatInput.Event): ChatState {
+    val event = input.event
     if (state.liveSessionId != null && event.sessionId != null && event.sessionId != state.liveSessionId) return state
     val seq = event.seq
     if (seq != null && seq <= state.lastSeq) return state
-    val applied = applyEvent(state, event)
+    val applied = applyEvent(state, input)
     return if (seq != null) applied.copy(lastSeq = seq) else applied
 }
 
-private fun applyEvent(state: ChatState, event: RpcFrame.Event): ChatState {
+private fun applyEvent(state: ChatState, input: ChatInput.Event): ChatState {
+    val event = input.event
     val payload = event.payload
     return when (event.type) {
         "message.start" -> {
@@ -107,28 +89,16 @@ private fun applyEvent(state: ChatState, event: RpcFrame.Event): ChatState {
         "error" -> state.copy(items = withoutEmptyStreaming(state.items) + ChatItem.Error(payload["message"].string() ?: "error"), running = false)
         "tool.start" -> startTool(state, payload)
         "tool.complete" -> completeTool(state, payload)
-        "request.cancel" -> {
-            val id = payload["id"].string() ?: return state
-            state.updateCard(id, ::cancelReplaces) { cancelledStatus(payload["reason"].string()) }
-        }
-        "approval.cancelled" -> {
-            val ids = (payload["request_ids"] as? JsonArray)?.mapNotNull { it.string() }.orEmpty()
-            val status = cancelledStatus(payload["reason"].string())
-            state.copy(items = state.items.map { item ->
-                if (item is ChatItem.Approval && item.approvalId in ids && cancelReplaces(item.status)) item.copy(status = status)
-                else item
-            })
+        "approval.request", "clarify.request" ->
+            addPromptCard(state, ChatInput.Prompt(payload, input.receivedAt, input.approvalTimeoutSeconds))
+        // Sent for any answer, this client's too; an answered card keeps its status.
+        "approval.settled", "clarify.settled" -> {
+            val id = payload["prompt_id"].string() ?: return state
+            state.updateCard(id) { CardStatus.Cancelled(ANSWERED_ELSEWHERE) }
         }
         else -> state
     }
 }
-
-/** A cancel from Hermes gives the real reason, so it also replaces the guess that the card was answered elsewhere. */
-private fun cancelReplaces(status: CardStatus): Boolean =
-    status == CardStatus.Open || status == CardStatus.Cancelled(ANSWERED_ELSEWHERE)
-
-private fun cancelledStatus(reason: String?): CardStatus =
-    if (reason == "timeout") CardStatus.Expired else CardStatus.Cancelled(reason ?: "cancelled")
 
 /** A turn that opens with tool calls leaves a streaming assistant item with no text; it must not outlive the turn. */
 private fun withoutEmptyStreaming(items: List<ChatItem>): List<ChatItem> =
@@ -197,69 +167,68 @@ private fun completeTool(state: ChatState, payload: JsonObject): ChatState {
     })
 }
 
-private fun reduceRequest(state: ChatState, request: RpcFrame.ServerRequest, receivedAt: Instant, approvalTimeoutSeconds: Long): ChatState {
-    val params = request.params
-    val sessionId = params["session_id"].string()
-    if (state.liveSessionId != null && sessionId != null && sessionId != state.liveSessionId) return state
-    if (state.items.any { it.cardRequestId == request.id }) return state
-    val item = when (request.method) {
-        "approval" -> approvalItem(request.id, params, receivedAt, approvalTimeoutSeconds)
-        "clarify" -> clarifyItem(request.id, params)
+/** Adds the card for [prompt] unless the chat already shows one for its prompt id. */
+private fun addPromptCard(state: ChatState, prompt: ChatInput.Prompt): ChatState {
+    val payload = prompt.payload
+    val promptId = payload["prompt_id"].string() ?: return state
+    val generation = (payload["execution_generation"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: return state
+    if (state.items.any { it.cardPromptId == promptId }) return state
+    val item = when (payload["kind"].string()) {
+        "approval" -> approvalItem(promptId, generation, payload, prompt.receivedAt, prompt.approvalTimeoutSeconds)
+        "clarify" -> clarifyItem(promptId, generation, payload)
         else -> return state
     }
     return state.copy(items = state.items + item)
 }
 
-private fun approvalItem(requestId: String, params: JsonObject, receivedAt: Instant, defaultTimeoutSeconds: Long): ChatItem.Approval {
-    val offered = (params["choices"] as? JsonArray)?.mapNotNull { choice ->
+/** Hermes always offers these two; it lists the choices it offers, so they stand in only for a missing list. */
+private val BASE_APPROVAL_CHOICES = listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY)
+
+private fun approvalItem(
+    promptId: String,
+    generation: Long,
+    payload: JsonObject,
+    receivedAt: Instant,
+    defaultTimeoutSeconds: Long,
+): ChatItem.Approval {
+    val choices = (payload["choices"] as? JsonArray)?.mapNotNull { choice ->
         ApprovalChoice.entries.firstOrNull { it.wire == choice.string() }
-    }
-    val choices = offered ?: ApprovalChoice.entries.filter { choice ->
-        val noSession = params["smart_denied"].boolean() == true || params["allow_session"].boolean() == false
-        when (choice) {
-            ApprovalChoice.SESSION -> !noSession
-            ApprovalChoice.ALWAYS -> !noSession && params["allow_permanent"].boolean() != false
-            else -> true
-        }
-    }
-    val timeoutSeconds = approvalTimeoutOrNull((params["timeout_s"] as? JsonPrimitive)?.doubleOrNull) ?: defaultTimeoutSeconds
+    } ?: BASE_APPROVAL_CHOICES
+    val timeoutSeconds = approvalTimeoutOrNull((payload["timeout_s"] as? JsonPrimitive)?.doubleOrNull) ?: defaultTimeoutSeconds
     return ChatItem.Approval(
-        requestId = requestId,
-        approvalId = params["request_id"].string(),
-        command = params["command"].string() ?: "",
-        description = params["description"].string()?.takeIf { it.isNotEmpty() },
+        promptId = promptId,
+        executionGeneration = generation,
+        command = payload["command"].string() ?: "",
+        description = payload["description"].string()?.takeIf { it.isNotEmpty() },
         choices = choices,
         deadline = receivedAt.plusSeconds(timeoutSeconds),
         status = CardStatus.Open,
     )
 }
 
-private fun clarifyItem(requestId: String, params: JsonObject): ChatItem.Clarify {
-    val questions = (params["questions"] as? JsonArray).orEmpty().mapNotNull { element ->
-        val question = element as? JsonObject ?: return@mapNotNull null
-        ClarifyQuestion(
-            qid = question["qid"].string() ?: return@mapNotNull null,
-            question = question["question"].string() ?: "",
-            choices = (question["choices"] as? JsonArray)?.mapNotNull { it.string() }.orEmpty(),
-            multiSelect = question["multi_select"].boolean() ?: false,
-        )
-    }
-    return ChatItem.Clarify(requestId, questions, CardStatus.Open)
+private fun clarifyItem(promptId: String, generation: Long, payload: JsonObject): ChatItem.Clarify {
+    val question = ClarifyQuestion(
+        qid = promptId,
+        question = payload["question"].string() ?: "",
+        choices = (payload["choices"] as? JsonArray)?.mapNotNull { it.string() }.orEmpty(),
+        multiSelect = payload["multi_select"].boolean() ?: false,
+    )
+    return ChatItem.Clarify(promptId, generation, listOf(question), CardStatus.Open)
 }
 
 /**
- * Updates the status of the card for server request [requestId] when [replaces] accepts its current
- * status; by default only an open card changes, and answered or closed cards are kept.
+ * Updates the status of the card for prompt [promptId] when [replaces] accepts its current status;
+ * by default only an open card changes, and answered or closed cards are kept.
  */
 private fun ChatState.updateCard(
-    requestId: String,
+    promptId: String,
     replaces: (CardStatus) -> Boolean = { it == CardStatus.Open },
     status: () -> CardStatus,
 ): ChatState =
     copy(items = items.map { item ->
         when {
-            item is ChatItem.Approval && item.requestId == requestId && replaces(item.status) -> item.copy(status = status())
-            item is ChatItem.Clarify && item.requestId == requestId && replaces(item.status) -> item.copy(status = status())
+            item is ChatItem.Approval && item.promptId == promptId && replaces(item.status) -> item.copy(status = status())
+            item is ChatItem.Clarify && item.promptId == promptId && replaces(item.status) -> item.copy(status = status())
             else -> item
         }
     })

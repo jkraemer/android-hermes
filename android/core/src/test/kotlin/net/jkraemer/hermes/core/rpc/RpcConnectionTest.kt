@@ -252,40 +252,6 @@ class RpcConnectionTest {
     }
 
     @Test
-    fun supportedServerRequestIsEmittedAndAnswered() {
-        val socket = enqueueSocket { id, _, _ ->
-            send("""{"jsonrpc":"2.0","id":"srq-1","method":"approval","params":{"command":"ls"}}""")
-            reply(id)
-        }
-        val connection = newConnection()
-
-        val request = await {
-            connection.connect()
-            val received = scope.async(start = CoroutineStart.UNDISPATCHED) { connection.serverRequests.first() }
-            connection.call("trigger")
-            received.await().also { connection.answer(it.id, buildJsonObject { put("choice", "once") }) }
-        }
-
-        assertEquals(RpcFrame.ServerRequest("srq-1", "approval", buildJsonObject { put("command", "ls") }), request)
-        val answer = socket.next { it["id"]?.jsonPrimitive?.content == "srq-1" }
-        assertEquals(buildJsonObject { put("choice", "once") }, answer["result"])
-    }
-
-    @Test
-    fun rejectSendsErrorResponse() {
-        val socket = enqueueSocket()
-        val connection = newConnection()
-
-        await {
-            connection.connect()
-            connection.reject("srq-2", -32000, "denied")
-        }
-
-        val answer = socket.next { it["id"]?.jsonPrimitive?.content == "srq-2" }
-        assertEquals("denied", answer.getValue("error").jsonObject.getValue("message").jsonPrimitive.content)
-    }
-
-    @Test
     fun unsupportedServerRequestIsRejected() {
         val socket = enqueueSocket()
         val connection = newConnection()

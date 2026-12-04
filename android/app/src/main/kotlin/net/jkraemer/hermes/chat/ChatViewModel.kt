@@ -375,11 +375,11 @@ class ChatViewModel(
         _pendingConfirmation.value = null
     }
 
-    fun answerApproval(requestId: String, choice: ApprovalChoice) =
-        launchGuarded("Couldn't answer") { controller.answerApproval(requestId, choice) }
+    fun answerApproval(promptId: String, choice: ApprovalChoice) =
+        launchGuarded("Couldn't answer") { controller.answerApproval(promptId, choice) }
 
-    fun answerClarify(requestId: String, answers: Map<String, List<String>>) =
-        launchGuarded("Couldn't answer") { controller.answerClarify(requestId, answers) }
+    fun answerClarify(promptId: String, answers: Map<String, List<String>>) =
+        launchGuarded("Couldn't answer") { controller.answerClarify(promptId, answers) }
 
     fun interrupt() = launchGuarded("Couldn't stop") { controller.interrupt() }
 
@@ -430,8 +430,8 @@ class ChatViewModel(
         if (pushed == null || id == null) return
         for (item in chat.value.items) {
             when {
-                item is ChatItem.Approval && item.status == CardStatus.Open -> pushed.add(id, item.requestId, item.deadline)
-                item is ChatItem.Clarify && item.status == CardStatus.Open -> pushed.add(id, item.requestId, clock() + NeedsAnswerStore.CLARIFY_TIMEOUT)
+                item is ChatItem.Approval && item.status == CardStatus.Open -> pushed.add(id, item.promptId, item.deadline)
+                item is ChatItem.Clarify && item.status == CardStatus.Open -> pushed.add(id, item.promptId, clock() + NeedsAnswerStore.CLARIFY_TIMEOUT)
             }
         }
         needsAnswer.update { it - id }

@@ -272,8 +272,8 @@ private fun MessageList(
                 is ChatItem.User -> if (work != null && index == 0) JobPrompt(item.text) else UserBubble(item.text)
                 is ChatItem.Assistant -> Reply(item.markdown, parsedReplies[item.markdown])
                 is ChatItem.Tools -> ToolLine(item.calls)
-                is ChatItem.Approval -> ApprovalCard(item, clock, onChoose = { viewModel.answerApproval(item.requestId, it) })
-                is ChatItem.Clarify -> ClarifyCard(item, onSend = { viewModel.answerClarify(item.requestId, it) })
+                is ChatItem.Approval -> ApprovalCard(item, clock, onChoose = { viewModel.answerApproval(item.promptId, it) })
+                is ChatItem.Clarify -> ClarifyCard(item, onSend = { viewModel.answerClarify(item.promptId, it) })
                 is ChatItem.Error -> Text(item.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 is ChatItem.Notice -> Text(item.text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }

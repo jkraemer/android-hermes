@@ -3,7 +3,6 @@ package net.jkraemer.hermes.core.chat
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json
 import net.jkraemer.hermes.core.rpc.RpcFrame
-import net.jkraemer.hermes.core.rpc.parseFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -16,15 +15,18 @@ class ChatReducerTest {
     private fun obj(json: String) = Json.parseToJsonElement(json) as JsonObject
 
     private fun event(type: String, payload: String = "{}", seq: Long? = null, session: String? = "live") =
-        ChatInput.Event(RpcFrame.Event(type, session, seq, obj(payload)))
+        ChatInput.Event(RpcFrame.Event(type, session, seq, obj(payload)), now)
 
-    private fun request(id: String, method: String, params: String) =
-        ChatInput.Request(RpcFrame.ServerRequest(id, method, obj(params)), now)
+    private fun prompt(payload: String) = ChatInput.Prompt(obj(payload), now)
 
     private fun run(state: ChatState, vararg inputs: ChatInput) = inputs.fold(state) { s, i -> reduce(s, i) }
 
-    private fun approval(params: String = """{"request_id":"r1","command":"rm x"}""") =
-        run(empty, request("srq-1", "approval", params)).items.single() as ChatItem.Approval
+    /** The card an approval prompt with [fields] (besides its id, kind and generation) opens. */
+    private fun approval(fields: String = """"command":"rm x"""") =
+        run(empty, prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,$fields}""")).items.single() as ChatItem.Approval
+
+    private val ChatState.statuses: List<CardStatus>
+        get() = items.map { (it as? ChatItem.Approval)?.status ?: (it as ChatItem.Clarify).status }
 
     @Test fun aTranscriptUserRowKeepsItsDisplayKind() {
         val messages = listOf(
@@ -164,201 +166,140 @@ class ChatReducerTest {
         assertEquals(empty, state)
     }
 
-    @Test fun approvalUsesOfferedChoices() {
-        val item = approval("""{"request_id":"r1","command":"c","choices":["once","deny","bogus"]}""")
-        assertEquals(listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY), item.choices)
-        assertEquals("srq-1", item.requestId)
-        assertEquals("r1", item.approvalId)
-        assertEquals(CardStatus.Open, item.status)
-    }
-
-    @Test fun smartDeniedOffersOnceAndDeny() {
-        assertEquals(
-            listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY),
-            approval("""{"request_id":"r1","command":"c","smart_denied":true}""").choices,
-        )
-        assertEquals(
-            listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY),
-            approval("""{"request_id":"r1","command":"c","allow_session":false}""").choices,
-        )
-    }
-
-    @Test fun allowPermanentFalseDropsAlways() {
-        assertEquals(
-            listOf(ApprovalChoice.ONCE, ApprovalChoice.SESSION, ApprovalChoice.DENY),
-            approval("""{"request_id":"r1","command":"c","allow_permanent":false}""").choices,
-        )
-        assertEquals(ApprovalChoice.entries.toList(), approval().choices)
-    }
-
-    @Test fun approvalDeadlineDefaultsTo300s() {
-        assertEquals(now.plusSeconds(300), approval().deadline)
-        assertEquals(now.plusSeconds(60), approval("""{"request_id":"r1","command":"c","timeout_s":60}""").deadline)
-    }
-
-    @Test fun approvalDeadlineIgnoresOutOfRangeTimeouts() {
-        for (bad in listOf("1e30", "0", "-5", "86401")) {
-            assertEquals(bad, now.plusSeconds(300), approval("""{"request_id":"r1","command":"c","timeout_s":$bad}""").deadline)
-        }
-        assertEquals(now.plusSeconds(86_400), approval("""{"request_id":"r1","command":"c","timeout_s":86400}""").deadline)
-    }
-
-    @Test fun requestCancelMarksApprovalExpired() {
+    @Test fun anApprovalRequestEventAddsACard() {
         val state = run(
             empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            event("request.cancel", """{"id":"srq-1","method":"approval","reason":"timeout"}"""),
-        )
-        assertEquals(CardStatus.Expired, (state.items.single() as ChatItem.Approval).status)
-    }
-
-    @Test fun requestCancelWithOtherReasonMarksCancelled() {
-        val state = run(
-            empty,
-            request("srq-1", "clarify", """{"session_id":"live","questions":[]}"""),
-            event("request.cancel", """{"id":"srq-1","method":"clarify","reason":"interrupted"}"""),
-        )
-        assertEquals(CardStatus.Cancelled("interrupted"), (state.items.single() as ChatItem.Clarify).status)
-    }
-
-    @Test fun approvalCancelledMarksCancelled() {
-        val state = run(
-            empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            request("srq-2", "approval", """{"request_id":"r2","command":"d"}"""),
-            event("approval.cancelled", """{"request_ids":["r1"],"reason":"resolved elsewhere"}"""),
-        )
-        assertEquals(
-            listOf(CardStatus.Cancelled("resolved elsewhere"), CardStatus.Open),
-            state.items.map { (it as ChatItem.Approval).status },
-        )
-    }
-
-    @Test fun answeredMarksCard() {
-        val state = run(
-            empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            ChatInput.Answered("srq-1", "Allowed once"),
-            event("request.cancel", """{"id":"srq-1","reason":"timeout"}"""),
-        )
-        assertEquals(CardStatus.Answered("Allowed once"), (state.items.single() as ChatItem.Approval).status)
-    }
-
-    @Test fun openRequestsSettleOnlyTheCardsKnownWhenTheCallWasSent() {
-        val state = run(
-            empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            request("srq-2", "clarify", """{"questions":[{"qid":"q1","question":"Which?"}]}"""),
-            ChatInput.Answered("srq-2", "Answered"),
-            request("srq-3", "approval", """{"request_id":"r3","command":"c"}"""),
-            request("srq-4", "clarify", """{"questions":[{"qid":"q1","question":"Which?"}]}"""),
-            request("srq-5", "approval", """{"request_id":"r5","command":"c"}"""),
-            ChatInput.Answered("srq-5", "Allowed once"),
-            request("srq-6", "approval", """{"request_id":"r6","command":"c"}"""),
-            ChatInput.Answered("srq-6", "Denied"),
-            ChatInput.OpenRequests(
-                ids = setOf("srq-2", "srq-5", "srq-6"),
-                cardsAtSend = mapOf(
-                    "srq-1" to CardStatus.Open,
-                    "srq-2" to CardStatus.Answered("Answered"),
-                    // Answered after the call was sent: Hermes may have taken its list before the answer.
-                    "srq-6" to CardStatus.Open,
-                ),
+            event(
+                "approval.request",
+                """{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"rm -rf /tmp/x","description":"dangerous deletion",
+                   "choices":["once","deny","session","always"],"timeout_s":300}""",
+                seq = 7,
             ),
         )
         assertEquals(
-            listOf(
-                CardStatus.Cancelled("answered elsewhere"),
-                CardStatus.Open,
-                CardStatus.Open,
-                CardStatus.Open,
-                CardStatus.Answered("Allowed once"),
-                CardStatus.Answered("Denied"),
+            ChatItem.Approval(
+                promptId = "p1",
+                executionGeneration = 1,
+                command = "rm -rf /tmp/x",
+                description = "dangerous deletion",
+                choices = listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY, ApprovalChoice.SESSION, ApprovalChoice.ALWAYS),
+                deadline = now.plusSeconds(300),
+                status = CardStatus.Open,
             ),
-            state.items.map { (it as? ChatItem.Approval)?.status ?: (it as ChatItem.Clarify).status },
+            state.items.single(),
         )
+        assertEquals(7, state.lastSeq)
     }
 
-    @Test fun aCancelGivesItsReasonToACardTakenAsAnsweredElsewhere() {
-        val settled = run(
-            empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            request("srq-2", "clarify", """{"questions":[{"qid":"q1","question":"Which?"}]}"""),
-            request("srq-3", "approval", """{"request_id":"r3","command":"c"}"""),
-            ChatInput.OpenRequests(ids = emptySet(), cardsAtSend = listOf("srq-1", "srq-2", "srq-3").associateWith { CardStatus.Open }),
-        )
-        val state = run(
-            settled,
-            event("request.cancel", """{"id":"srq-1","reason":"timeout"}"""),
-            event("request.cancel", """{"id":"srq-2","reason":"interrupted"}"""),
-            event("approval.cancelled", """{"request_ids":["r3"],"reason":"timeout"}"""),
-        )
-        assertEquals(
-            listOf(CardStatus.Expired, CardStatus.Cancelled("interrupted"), CardStatus.Expired),
-            state.items.map { (it as? ChatItem.Approval)?.status ?: (it as ChatItem.Clarify).status },
-        )
+    @Test fun aRepeatedRequestKeepsOneCard() {
+        val payload = """{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c","choices":["once","deny"]}"""
+        val state = run(empty, event("approval.request", payload, seq = 1), prompt(payload))
+        assertEquals(1, state.items.size)
     }
 
-    @Test fun aLateCancelLeavesOtherClosedCardsAlone() {
+    @Test fun aClarifyRequestEventAddsAOneQuestionCard() {
         val state = run(
             empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            request("srq-2", "approval", """{"request_id":"r2","command":"c"}"""),
-            event("request.cancel", """{"id":"srq-1","reason":"interrupted"}"""),
-            event("request.cancel", """{"id":"srq-2","reason":"timeout"}"""),
-            event("request.cancel", """{"id":"srq-1","reason":"timeout"}"""),
-            event("approval.cancelled", """{"request_ids":["r2"],"reason":"interrupted"}"""),
-        )
-        assertEquals(
-            listOf(CardStatus.Cancelled("interrupted"), CardStatus.Expired),
-            state.items.map { (it as ChatItem.Approval).status },
-        )
-    }
-
-    @Test fun redeliveredApprovalIsNotDuplicated() {
-        val req = request("srq-1", "approval", """{"request_id":"r1","command":"c"}""")
-        val once = run(empty, req)
-        val twice = reduce(once, req)
-        assertEquals(1, twice.items.size)
-    }
-
-    @Test fun clarifyRequestAddsCard() {
-        val state = run(
-            empty,
-            request(
-                "srq-9", "clarify",
-                """{"session_id":"live","questions":[{"qid":"q1","question":"Which?","choices":["a","b"],"multi_select":true},{"qid":"q2","question":"Why?"}]}""",
+            event(
+                "clarify.request",
+                """{"kind":"clarify","prompt_id":"c1","execution_generation":2,"question":"Choose one:",
+                   "choices":["red (Recommended)","blue"],"multi_select":false,"timeout_s":600}""",
             ),
         )
         assertEquals(
             ChatItem.Clarify(
-                "srq-9",
-                listOf(ClarifyQuestion("q1", "Which?", listOf("a", "b"), true), ClarifyQuestion("q2", "Why?", emptyList(), false)),
-                CardStatus.Open,
+                promptId = "c1",
+                executionGeneration = 2,
+                questions = listOf(ClarifyQuestion("c1", "Choose one:", listOf("red (Recommended)", "blue"), multiSelect = false)),
+                status = CardStatus.Open,
             ),
             state.items.single(),
         )
     }
 
-    @Test fun unsupportedRequestLeavesStateUnchanged() {
-        assertSame(empty, reduce(empty, request("srq-1", "sudo", "{}")))
+    @Test fun settledLeavesAnAnsweredCardAndClosesAnOpenOne() {
+        val cards = run(
+            empty,
+            prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c"}"""),
+            prompt("""{"kind":"approval","prompt_id":"p2","execution_generation":1,"command":"c"}"""),
+            prompt("""{"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Which?"}"""),
+            prompt("""{"kind":"clarify","prompt_id":"c2","execution_generation":1,"question":"Which?"}"""),
+            ChatInput.Responded("p2", CardStatus.Answered("Denied")),
+            ChatInput.Responded("c2", CardStatus.Answered("Answered")),
+        )
+        val state = run(
+            cards,
+            event("approval.settled", """{"prompt_id":"p1","execution_generation":1}"""),
+            event("approval.settled", """{"prompt_id":"p2","execution_generation":1}"""),
+            event("clarify.settled", """{"prompt_id":"c1","execution_generation":1}"""),
+            event("clarify.settled", """{"prompt_id":"c2","execution_generation":1}"""),
+        )
+        assertEquals(
+            listOf(
+                CardStatus.Cancelled("answered elsewhere"),
+                CardStatus.Answered("Denied"),
+                CardStatus.Cancelled("answered elsewhere"),
+                CardStatus.Answered("Answered"),
+            ),
+            state.statuses,
+        )
+    }
+
+    @Test fun ownAnswerReplacesTheGuessThatAnotherClientAnswered() {
+        // Hermes broadcasts the settlement before it answers the respond call that caused it.
+        val state = run(
+            empty,
+            prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c"}"""),
+            prompt("""{"kind":"approval","prompt_id":"p2","execution_generation":1,"command":"c"}"""),
+            ChatInput.Responded("p2", CardStatus.Answered("Denied")),
+            event("approval.settled", """{"prompt_id":"p1"}"""),
+            ChatInput.Responded("p1", CardStatus.Answered("Allowed once")),
+            ChatInput.Responded("p2", CardStatus.Expired),
+        )
+        assertEquals(listOf(CardStatus.Answered("Allowed once"), CardStatus.Answered("Denied")), state.statuses)
+    }
+
+    @Test fun approvalUsesOfferedChoices() {
+        val item = approval(""""command":"c","choices":["once","deny","bogus"]""")
+        assertEquals(listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY), item.choices)
+        assertEquals("p1", item.promptId)
+        assertEquals(1, item.executionGeneration)
+        assertEquals(CardStatus.Open, item.status)
+    }
+
+    @Test fun approvalWithoutChoicesOffersOnceAndDeny() {
+        assertEquals(listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY), approval().choices)
+    }
+
+    @Test fun approvalDeadlineDefaultsTo300s() {
+        assertEquals(now.plusSeconds(300), approval().deadline)
+        assertEquals(now.plusSeconds(60), approval(""""command":"c","timeout_s":60""").deadline)
+    }
+
+    @Test fun approvalDeadlineIgnoresOutOfRangeTimeouts() {
+        for (bad in listOf("1e30", "0", "-5", "86401")) {
+            assertEquals(bad, now.plusSeconds(300), approval(""""command":"c","timeout_s":$bad""").deadline)
+        }
+        assertEquals(now.plusSeconds(86_400), approval(""""command":"c","timeout_s":86400""").deadline)
+    }
+
+    @Test fun answeredMarksCard() {
+        val state = run(
+            empty,
+            prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c"}"""),
+            ChatInput.Responded("p1", CardStatus.Answered("Allowed once")),
+            event("approval.settled", """{"prompt_id":"p1"}"""),
+        )
+        assertEquals(CardStatus.Answered("Allowed once"), (state.items.single() as ChatItem.Approval).status)
+    }
+
+    @Test fun aPromptOfAnotherKindLeavesStateUnchanged() {
+        assertSame(empty, reduce(empty, prompt("""{"kind":"secret","prompt_id":"x1","execution_generation":1}""")))
     }
 
     @Test fun unknownEventLeavesStateUnchanged() {
         assertEquals(empty, reduce(empty, event("session.info", """{"x":1}""")))
         assertEquals(empty.copy(lastSeq = 4), reduce(empty, event("session.info", seq = 4)))
-    }
-
-    @Test fun globalApprovalCancelledWithBlankSessionIdReachesTheCard() {
-        val global = parseFrame(
-            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.cancelled","session_id":"","payload":{"request_ids":["r1"],"reason":"timeout"}}}""",
-        ) as RpcFrame.Event
-        val state = run(
-            empty,
-            request("srq-1", "approval", """{"request_id":"r1","command":"c"}"""),
-            ChatInput.Event(global),
-        )
-        assertEquals(CardStatus.Expired, (state.items.single() as ChatItem.Approval).status)
     }
 
     @Test fun completeDropsEmptyStreamingItemLeftByToolOnlyTurn() {

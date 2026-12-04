@@ -26,13 +26,12 @@ import java.time.Instant
 
 private val NOW = Instant.parse("2026-11-05T12:00:00Z")
 private const val OPEN_APPROVAL =
-    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[
-        {"id":"srq-1","method":"approval","params":{"session_id":"live1","request_id":"r1","command":"rm x"}}]}"""
+    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[
+        {"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"rm x","choices":["once","deny"]}]}"""
 
 private const val OPEN_CLARIFY =
-    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[
-        {"id":"srq-2","method":"clarify","params":{"session_id":"live1","questions":[
-          {"qid":"q1","question":"Colour?","choices":["red"],"multi_select":false}]}}]}"""
+    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[
+        {"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Colour?","choices":["red"],"multi_select":false}]}"""
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

@@ -72,10 +72,10 @@ suspend fun ChatController.requestRemoval(directory: File): Pair<String, ChatIte
 /** Answers anything but DENY only when the card is for exactly the [requested] command. */
 suspend fun ChatController.answerGuarded(requested: String, card: ChatItem.Approval, choice: ApprovalChoice) {
     if (choice != ApprovalChoice.DENY && card.command.trim() != requested) {
-        answerApproval(card.requestId, ApprovalChoice.DENY)
+        answerApproval(card.promptId, ApprovalChoice.DENY)
         fail("agent requested a different command (model misstep): ${card.command}")
     }
-    answerApproval(card.requestId, choice)
+    answerApproval(card.promptId, choice)
 }
 
 /** Asks the agent to let the user choose between red and blue with the clarify tool; waits for its card. */

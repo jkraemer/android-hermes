@@ -14,14 +14,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 internal fun obj(json: String) = Json.parseToJsonElement(json) as JsonObject
 
-/** A Hermes connection with scripted answers; events and server requests are pushed by the test. */
+/** A Hermes connection with scripted answers; events are pushed by the test. */
 internal class FakePeer : RpcPeer {
     override val state = MutableStateFlow<ConnectionState>(ConnectionState.Ready)
     override val events = MutableSharedFlow<RpcFrame.Event>(extraBufferCapacity = 64)
-    override val serverRequests = MutableSharedFlow<RpcFrame.ServerRequest>(extraBufferCapacity = 64)
 
     val calls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
-    val answers = CopyOnWriteArrayList<Pair<String, JsonObject>>()
     /** When set, opening a session waits for it. */
     var openGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     var failing = emptySet<String>()
@@ -48,10 +46,6 @@ internal class FakePeer : RpcPeer {
                 else -> "{}"
             },
         )
-    }
-
-    override suspend fun answer(requestId: String, result: JsonObject) {
-        answers += requestId to result
     }
 
     fun event(type: String, payload: String = "{}") {

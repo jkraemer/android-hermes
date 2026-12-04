@@ -22,7 +22,7 @@ private fun approval(
     choices: List<ApprovalChoice> = ApprovalChoice.entries,
     status: CardStatus = CardStatus.Open,
     deadline: Instant = NOW.plusSeconds(252),
-) = ChatItem.Approval("srq-1", "r1", "rm -rf build", "Removes the build directory", choices, deadline, status)
+) = ChatItem.Approval("p1", 1, "rm -rf build", "Removes the build directory", choices, deadline, status)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

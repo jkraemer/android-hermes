@@ -15,13 +15,11 @@ internal fun obj(json: String) = Json.parseToJsonElement(json) as JsonObject
 internal class FakePeer : RpcPeer {
     override val state = MutableStateFlow<ConnectionState>(ConnectionState.Ready)
     override val events = MutableSharedFlow<RpcFrame.Event>(extraBufferCapacity = 8192)
-    override val serverRequests = MutableSharedFlow<RpcFrame.ServerRequest>(extraBufferCapacity = 64)
 
     val calls: MutableList<Pair<String, JsonObject>> = CopyOnWriteArrayList()
 
     /** The `config.get` calls, kept apart because the controller makes them on every Ready. */
     val configCalls: MutableList<JsonObject> = CopyOnWriteArrayList()
-    val answers = mutableListOf<Pair<String, JsonObject>>()
     private val handlers = ConcurrentHashMap<String, suspend (JsonObject) -> JsonElement>()
 
     fun on(method: String, handler: suspend (JsonObject) -> JsonElement) {
@@ -33,10 +31,6 @@ internal class FakePeer : RpcPeer {
     override suspend fun call(method: String, params: JsonObject, timeoutMs: Long): JsonElement {
         if (method == "config.get") configCalls += params else calls += method to params
         return (handlers[method] ?: error("unscripted call $method"))(params)
-    }
-
-    override suspend fun answer(requestId: String, result: JsonObject) {
-        answers += requestId to result
     }
 
     fun event(type: String, payload: String = "{}", seq: Long? = null, session: String = "live1") =

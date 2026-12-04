@@ -79,7 +79,7 @@ class ChatE2eTest {
         val chat = newChat()
         val card = chat.requestColourChoice()
 
-        chat.answerClarify(card.requestId, mapOf(card.questions.first().qid to listOf("red")))
+        chat.answerClarify(card.promptId, mapOf(card.questions.first().qid to listOf("red")))
 
         assertEquals(CardStatus.Answered("Answered"), chat.state.value.clarify()!!.status)
         chat.awaitState { !it.running && it.hasFinishedReplyContaining("red") } ?: failTurnNotEnded(chat)

@@ -52,7 +52,7 @@ private class Answer(val multiSelect: Boolean) {
 
 @Composable
 fun ClarifyCard(item: ChatItem.Clarify, onSend: (Map<String, List<String>>) -> Unit, modifier: Modifier = Modifier) {
-    val answers = remember(item.requestId) { item.questions.associate { it.qid to Answer(it.multiSelect) } }
+    val answers = remember(item.promptId) { item.questions.associate { it.qid to Answer(it.multiSelect) } }
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),

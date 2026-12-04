@@ -24,7 +24,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
-import net.jkraemer.hermes.core.rpc.RpcFrame
 import net.jkraemer.hermes.core.rpc.userMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,18 +39,22 @@ private val NOW = Instant.parse("2026-01-01T00:00:00Z")
 
 private fun resumeResult(
     messages: String = "[]",
-    openRequests: String = "[]",
+    prompts: String = "[]",
     extra: String = "",
     running: Boolean = false,
-) = """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"open_requests":$openRequests$extra}"""
+) = """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"prompts":$prompts$extra}"""
 
-private const val APPROVAL_REQUEST =
-    """{"id":"srq-1","method":"approval","params":{"session_id":"live1","request_id":"r1","command":"rm x"}}"""
+/** An approval prompt without `timeout_s`, so its deadline comes from the server's config. */
+private const val APPROVAL_PROMPT =
+    """{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"rm x","description":"","choices":["once","deny","session","always"]}"""
 
-private const val CLARIFY_REQUEST =
-    """{"id":"srq-2","method":"clarify","params":{"session_id":"live1","questions":[
-        {"qid":"q1","question":"Colour?","choices":["red","blue"],"multi_select":false},
-        {"qid":"q2","question":"Sizes?","choices":["a","b","c"],"multi_select":true}]}}"""
+private const val CLARIFY_PROMPT =
+    """{"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Colour?","choices":["red","blue"],"multi_select":true}"""
+
+private const val SINGLE_CLARIFY_PROMPT =
+    """{"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Colour?","choices":["red","blue"],"multi_select":false}"""
+
+private const val RESOLVED = """{"status":"resolved","prompt_id":"p1"}"""
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatControllerTest {
@@ -71,16 +74,15 @@ class ChatControllerTest {
             block(peer, ChatController(peer, backgroundScope) { NOW })
         }
 
-    private fun approvalRequest(extraParams: String = "") = RpcFrame.ServerRequest(
-        "srq-1", "approval", obj("""{"session_id":"live1","request_id":"r1","command":"ls"$extraParams}"""),
-    )
-
     private fun deadlineAfterApprovalRequest(peer: FakePeer, chat: ChatController, extraParams: String = ""): Instant {
         peer.on("session.create", resumeResult())
         runBlocking { chat.startNew() }
-        peer.serverRequests.tryEmit(approvalRequest(extraParams))
+        peer.event("approval.request", """{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"ls","choices":["once","deny"]$extraParams}""")
         return (chat.state.value.items.single() as ChatItem.Approval).deadline
     }
+
+    private val ChatController.approval get() = state.value.items.single() as ChatItem.Approval
+    private val ChatController.clarify get() = state.value.items.single() as ChatItem.Clarify
 
     @Test fun approvalDeadlineUsesTheServersConfiguredTimeout() = testWith({ peer ->
         peer.on("config.get", """{"config":{"approvals":{"mode":"manual","timeout":120},"other":{"x":1}}}""")
@@ -165,10 +167,10 @@ class ChatControllerTest {
     @Test fun approvalTimeoutUsesTheConfiguredValueForReplayedRequestsToo() = testWith({ peer ->
         peer.on("config.get", """{"config":{"approvals":{"timeout":120}}}""")
     }) { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
         chat.open("stored1")
 
-        assertEquals(NOW.plusSeconds(120), (chat.state.value.items.single() as ChatItem.Approval).deadline)
+        assertEquals(NOW.plusSeconds(120), chat.approval.deadline)
     }
 
     @Test fun openFeedsTranscript() = test { peer, chat ->
@@ -183,20 +185,31 @@ class ChatControllerTest {
     }
 
     @Test fun openReplaysPendingApproval() = test { peer, chat ->
-        // pending_approval cannot be answered by a response frame; only open_requests are replayed.
-        peer.on("session.resume", resumeResult(
-            openRequests = "[$APPROVAL_REQUEST]",
-            extra = ""","pending_approval":{"request_id":"r1","command":"rm x"}""",
-        ))
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
 
         chat.open("stored1")
 
-        val card = chat.state.value.items.single() as ChatItem.Approval
-        assertEquals("srq-1", card.requestId)
-        assertEquals("r1", card.approvalId)
+        val card = chat.approval
+        assertEquals("p1", card.promptId)
+        assertEquals(1, card.executionGeneration)
         assertEquals("rm x", card.command)
+        assertEquals(null, card.description)
         assertEquals(CardStatus.Open, card.status)
         assertEquals(NOW.plusSeconds(APPROVAL_TIMEOUT_SECONDS), card.deadline)
+    }
+
+    @Test fun reopenShowsOpenPrompts() = test { peer, chat ->
+        peer.on("session.resume", resumeResult("""[{"role":"user","text":"pick"}]""", prompts = "[$CLARIFY_PROMPT]", running = true))
+
+        chat.open("stored1")
+
+        assertEquals(
+            listOf(
+                ChatItem.User("pick"),
+                ChatItem.Clarify("c1", 1, listOf(ClarifyQuestion("c1", "Colour?", listOf("red", "blue"), multiSelect = true)), CardStatus.Open),
+            ),
+            chat.state.value.items,
+        )
     }
 
     @Test fun sendAddsUserItemThenSubmits() = test { peer, chat ->
@@ -238,18 +251,61 @@ class ChatControllerTest {
         )
     }
 
-    @Test fun answerApprovalSendsWireChoice() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+    @Test fun answeringAnApprovalCallsApprovalRespond() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond", RESOLVED)
         chat.open("stored1")
 
-        chat.answerApproval("srq-1", ApprovalChoice.SESSION)
+        chat.answerApproval("p1", ApprovalChoice.DENY)
 
-        assertEquals(listOf("srq-1" to obj("""{"choice":"session"}""")), peer.answers)
-        assertEquals(CardStatus.Answered("Allowed for this session"), (chat.state.value.items.single() as ChatItem.Approval).status)
+        assertEquals(
+            listOf(obj("""{"session_id":"live1","execution_generation":1,"prompt_id":"p1","choice":"deny"}""")),
+            peer.callsOf("approval.respond").map { it.second },
+        )
+        assertEquals(CardStatus.Answered("Denied"), chat.approval.status)
+    }
+
+    @Test fun ownAnswerIsNotTakenForOneFromAnotherClient() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond") {
+            // Hermes broadcasts the settlement before it answers the call that caused it.
+            peer.event("approval.settled", """{"prompt_id":"p1","execution_generation":1}""", seq = 1)
+            obj(RESOLVED)
+        }
+        chat.open("stored1")
+
+        chat.answerApproval("p1", ApprovalChoice.ONCE)
+
+        assertEquals(CardStatus.Answered("Allowed once"), chat.approval.status)
+    }
+
+    @Test fun alreadyResolvedApprovalIsNotAnError() = runTest(UnconfinedTestDispatcher()) {
+        var now = NOW
+        val peer = FakePeer()
+        val chat = ChatController(peer, backgroundScope) { now }
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond", """{"status":"already_resolved","prompt_id":"p1"}""")
+        chat.open("stored1")
+
+        chat.answerApproval("p1", ApprovalChoice.ONCE)
+
+        assertEquals(CardStatus.Cancelled("answered elsewhere"), chat.approval.status)
+
+        chat.open("stored1")
+        peer.on("approval.respond") {
+            // Hermes settles a timed-out prompt only when it is next touched; the tap reached it too late.
+            now = NOW.plusSeconds(APPROVAL_TIMEOUT_SECONDS)
+            obj("""{"status":"already_resolved","prompt_id":"p1"}""")
+        }
+
+        chat.answerApproval("p1", ApprovalChoice.ONCE)
+
+        assertEquals(CardStatus.Expired, chat.approval.status)
     }
 
     @Test fun answerApprovalLabels() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond", RESOLVED)
         val labels = mapOf(
             ApprovalChoice.ONCE to "Allowed once",
             ApprovalChoice.SESSION to "Allowed for this session",
@@ -258,69 +314,99 @@ class ChatControllerTest {
         )
         for ((choice, label) in labels) {
             chat.open("stored1")
-            chat.answerApproval("srq-1", choice)
-            assertEquals(CardStatus.Answered(label), (chat.state.value.items.single() as ChatItem.Approval).status)
+            chat.answerApproval("p1", choice)
+            assertEquals(CardStatus.Answered(label), chat.approval.status)
         }
+        assertEquals(listOf("once", "session", "always", "deny"), peer.callsOf("approval.respond").map { it.second["choice"]!!.jsonPrimitive.content })
     }
 
-    @Test fun answerAfterCancelIsRefused() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+    @Test fun answerAfterSettledIsRefused() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
         chat.open("stored1")
-        peer.event("request.cancel", """{"id":"srq-1","method":"approval","reason":"gone"}""", seq = 1)
+        peer.event("approval.settled", """{"prompt_id":"p1","execution_generation":1}""", seq = 1)
 
         try {
-            chat.answerApproval("srq-1", ApprovalChoice.ONCE)
+            chat.answerApproval("p1", ApprovalChoice.ONCE)
             fail("expected AnswerRefusedException")
         } catch (_: AnswerRefusedException) {
         }
-        assertTrue(peer.answers.isEmpty())
+        assertTrue(peer.callsOf("approval.respond").isEmpty())
     }
 
     @Test fun answerTwiceAndUnknownCardAreRefused() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond", RESOLVED)
         chat.open("stored1")
-        chat.answerApproval("srq-1", ApprovalChoice.DENY)
+        chat.answerApproval("p1", ApprovalChoice.DENY)
 
-        for (id in listOf("srq-1", "srq-nope")) {
+        for (id in listOf("p1", "p-nope")) {
             try {
                 chat.answerApproval(id, ApprovalChoice.ONCE)
                 fail("expected AnswerRefusedException for $id")
             } catch (_: AnswerRefusedException) {
             }
         }
-        assertEquals(1, peer.answers.size)
+        assertEquals(1, peer.callsOf("approval.respond").size)
     }
 
     @Test fun answerClarifySingleSelectSendsString() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$CLARIFY_REQUEST]"))
+        peer.on("session.resume", resumeResult(prompts = "[$SINGLE_CLARIFY_PROMPT]"))
+        peer.on("clarify.respond", """{"status":"resolved","prompt_id":"c1"}""")
         chat.open("stored1")
 
-        chat.answerClarify("srq-2", mapOf("q1" to listOf("red"), "q2" to listOf("a", "c")))
+        chat.answerClarify("c1", mapOf("c1" to listOf("red")))
 
-        assertEquals(listOf("srq-2" to obj("""{"answers":{"q1":"red","q2":["a","c"]}}""")), peer.answers)
-        assertEquals(CardStatus.Answered("Answered"), (chat.state.value.items.single() as ChatItem.Clarify).status)
+        assertEquals(
+            listOf(obj("""{"session_id":"live1","execution_generation":1,"prompt_id":"c1","answer":"red"}""")),
+            peer.callsOf("clarify.respond").map { it.second },
+        )
+        assertEquals(CardStatus.Answered("Answered"), chat.clarify.status)
     }
 
-    @Test fun answerClarifyAfterCancelIsRefused() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$CLARIFY_REQUEST]"))
+    @Test fun clarifyAnswerIsOneString() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$CLARIFY_PROMPT]"))
+        peer.on("clarify.respond", """{"status":"resolved","prompt_id":"c1"}""")
         chat.open("stored1")
-        peer.event("request.cancel", """{"id":"srq-2","method":"clarify","reason":"gone"}""", seq = 1)
+
+        chat.answerClarify("c1", mapOf("c1" to listOf("red", "", "my own")))
+
+        assertEquals(
+            listOf(obj("""{"session_id":"live1","execution_generation":1,"prompt_id":"c1","answer":"red, my own"}""")),
+            peer.callsOf("clarify.respond").map { it.second },
+        )
+        assertEquals(CardStatus.Answered("Answered"), chat.clarify.status)
+    }
+
+    @Test fun alreadyResolvedClarifyIsNotAnError() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$CLARIFY_PROMPT]"))
+        peer.on("clarify.respond", """{"status":"already_resolved","prompt_id":"c1"}""")
+        chat.open("stored1")
+
+        chat.answerClarify("c1", mapOf("c1" to listOf("red")))
+
+        assertEquals(CardStatus.Cancelled("answered elsewhere"), chat.clarify.status)
+    }
+
+    @Test fun answerClarifyAfterSettledIsRefused() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$CLARIFY_PROMPT]"))
+        chat.open("stored1")
+        peer.event("clarify.settled", """{"prompt_id":"c1","execution_generation":1}""", seq = 1)
 
         try {
-            chat.answerClarify("srq-2", mapOf("q1" to listOf("red")))
+            chat.answerClarify("c1", mapOf("c1" to listOf("red")))
             fail("expected AnswerRefusedException")
         } catch (_: AnswerRefusedException) {
         }
-        assertTrue(peer.answers.isEmpty())
+        assertTrue(peer.callsOf("clarify.respond").isEmpty())
     }
 
-    @Test fun liveServerRequestBecomesCard() = test { peer, chat ->
+    @Test fun liveApprovalRequestBecomesCard() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
 
-        peer.serverRequests.tryEmit(RpcFrame.ServerRequest("srq-1", "approval", obj("""{"session_id":"live1","request_id":"r1","command":"ls"}""")))
+        peer.event("approval.request", APPROVAL_PROMPT, seq = 1)
 
-        assertEquals("srq-1", (chat.state.value.items.single() as ChatItem.Approval).requestId)
+        assertEquals("p1", chat.approval.promptId)
     }
 
     @Test fun interruptCallsSessionInterrupt() = test { peer, chat ->
@@ -616,17 +702,17 @@ class ChatControllerTest {
         var now = NOW
         val peer = FakePeer()
         val chat = ChatController(peer, backgroundScope) { now }
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
         chat.open("stored1")
         now = NOW.plusSeconds(APPROVAL_TIMEOUT_SECONDS)
 
         try {
-            chat.answerApproval("srq-1", ApprovalChoice.ONCE)
+            chat.answerApproval("p1", ApprovalChoice.ONCE)
             fail("expected AnswerRefusedException")
         } catch (_: AnswerRefusedException) {
         }
-        assertTrue(peer.answers.isEmpty())
-        assertEquals(CardStatus.Open, (chat.state.value.items.single() as ChatItem.Approval).status)
+        assertTrue(peer.callsOf("approval.respond").isEmpty())
+        assertEquals(CardStatus.Open, chat.approval.status)
     }
 }
 

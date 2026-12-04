@@ -181,7 +181,7 @@ class PushE2eTest {
 
         val clarify = inbox.awaitEvent { it is PushEvent.Clarify } as PushEvent.Clarify
         assertEquals(PushEvent.Clarify(chat.storedId(), clarify.requestId, card.questions.first().question), clarify)
-        chat.answerClarify(card.requestId, mapOf(card.questions.first().qid to listOf("red")))
+        chat.answerClarify(card.promptId, mapOf(card.questions.first().qid to listOf("red")))
         assertEquals(PushEvent.Resolved(chat.storedId(), clarify.requestId), inbox.awaitEvent { it is PushEvent.Resolved })
         chat.awaitEndOfTurn()
     }

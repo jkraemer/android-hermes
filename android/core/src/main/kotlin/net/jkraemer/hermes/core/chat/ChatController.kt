@@ -16,7 +16,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -38,12 +37,10 @@ import java.util.UUID
 interface RpcPeer {
     val state: StateFlow<ConnectionState>
     val events: SharedFlow<RpcFrame.Event>
-    val serverRequests: SharedFlow<RpcFrame.ServerRequest>
     suspend fun call(method: String, params: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 30_000): JsonElement
-    suspend fun answer(requestId: String, result: JsonObject)
 }
 
-class AnswerRefusedException(requestId: String) : Exception("Request $requestId is not open")
+class AnswerRefusedException(promptId: String) : Exception("Prompt $promptId is not open")
 
 /**
  * The `source` the app creates its chats with. Hermes tailors the model's output hints to it:
@@ -53,9 +50,9 @@ class AnswerRefusedException(requestId: String) : Exception("Request $requestId 
 private const val APP_SURFACE = "tui"
 
 /**
- * One chat session: loads or creates it, keeps [state] up to date from the connection's events
- * and server requests, and sends prompts and answers. It subscribes on construction because the
- * connection does not replay events or requests to late collectors.
+ * One chat session: loads or creates it, keeps [state] up to date from the connection's events,
+ * and sends prompts and answers. It subscribes on construction because the connection does not
+ * replay events to late collectors.
  *
  * Hermes keeps no event history to replay, so after a dropped connection the chat attaches again
  * the way it opened: `session.resume` answers a snapshot of the session and the sequence number
@@ -74,7 +71,7 @@ class ChatController(
     // Every state change happens under [lock]. While a resync waits for its snapshot, live events
     // are held back, as the snapshot replaces the chat they would be applied to.
     private val lock = Any()
-    private var heldEvents: MutableList<RpcFrame.Event>? = null
+    private var heldEvents: MutableList<ChatInput.Event>? = null
 
     /**
      * Completed while the session is attached to the current socket; replaced by an open one when
@@ -88,7 +85,7 @@ class ChatController(
     /** The session's run generation, a fence Hermes checks prompt answers and mutations against. */
     @Volatile internal var executionGeneration: Long = 0
 
-    /** How long Hermes waits for an approval, as the server's config says; read on every Ready. */
+    /** How long Hermes waits for an approval whose prompt does not say, as the server's config says; read on every Ready. */
     @Volatile private var approvalTimeoutSeconds = APPROVAL_TIMEOUT_SECONDS
 
     private val collectors: List<Job>
@@ -97,13 +94,6 @@ class ChatController(
     init {
         collectors = listOf(
             scope.launch(start = CoroutineStart.UNDISPATCHED) { peer.events.collect(::onEvent) },
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                peer.serverRequests.collect { request ->
-                    synchronized(lock) {
-                        if (_state.value.liveSessionId != null) feed(requestInput(request))
-                    }
-                }
-            },
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 var dropped = false
                 peer.state.collect { connection ->
@@ -154,38 +144,53 @@ class ChatController(
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            feed(ChatInput.Event(RpcFrame.Event("error", live, null, buildJsonObject { put("message", e.userMessage() ?: "Sending failed") })))
+            feed(ChatInput.Event(RpcFrame.Event("error", live, null, buildJsonObject { put("message", e.userMessage() ?: "Sending failed") }), clock()))
             throw e
         }
     }
 
-    suspend fun answerApproval(requestId: String, choice: ApprovalChoice) {
+    suspend fun answerApproval(promptId: String, choice: ApprovalChoice) {
         awaitReattached()
-        // Past its deadline Hermes has already denied the request; a late answer would only be misreported.
-        val open = _state.value.items.any {
-            it is ChatItem.Approval && it.requestId == requestId && it.status == CardStatus.Open && clock().isBefore(it.deadline)
-        }
-        if (!open) throw AnswerRefusedException(requestId)
-        peer.answer(requestId, buildJsonObject { put("choice", choice.wire) })
-        feed(ChatInput.Answered(requestId, choice.label))
+        // Past its deadline Hermes has already denied the prompt; a late answer would only be misreported.
+        val card = _state.value.items.firstOrNull {
+            it is ChatItem.Approval && it.promptId == promptId && it.status == CardStatus.Open && clock().isBefore(it.deadline)
+        } as ChatItem.Approval? ?: throw AnswerRefusedException(promptId)
+        val result = peer.call("approval.respond", buildJsonObject {
+            put("session_id", requireLiveSession())
+            put("execution_generation", card.executionGeneration)
+            put("prompt_id", promptId)
+            put("choice", choice.wire)
+        }).jsonObject
+        feed(ChatInput.Responded(promptId, statusAfterAnswer(result, CardStatus.Answered(choice.label), card.deadline)))
     }
 
-    suspend fun answerClarify(requestId: String, answers: Map<String, List<String>>) {
+    /**
+     * Answers clarify prompt [promptId] with the values in [answers] under its question's qid, the
+     * prompt id: Hermes takes one string, so the values are joined and blank ones dropped.
+     */
+    suspend fun answerClarify(promptId: String, answers: Map<String, List<String>>) {
         awaitReattached()
         val card = _state.value.items.firstOrNull {
-            it is ChatItem.Clarify && it.requestId == requestId && it.status == CardStatus.Open
-        } as ChatItem.Clarify? ?: throw AnswerRefusedException(requestId)
-        val multiSelect = card.questions.associate { it.qid to it.multiSelect }
-        peer.answer(requestId, buildJsonObject {
-            put("answers", buildJsonObject {
-                for ((qid, values) in answers) {
-                    val multi = multiSelect[qid] ?: throw IllegalArgumentException("Unknown question $qid")
-                    if (multi) put(qid, buildJsonArray { values.forEach { add(JsonPrimitive(it)) } })
-                    else put(qid, values.firstOrNull().orEmpty())
-                }
-            })
-        })
-        feed(ChatInput.Answered(requestId, "Answered"))
+            it is ChatItem.Clarify && it.promptId == promptId && it.status == CardStatus.Open
+        } as ChatItem.Clarify? ?: throw AnswerRefusedException(promptId)
+        val result = peer.call("clarify.respond", buildJsonObject {
+            put("session_id", requireLiveSession())
+            put("execution_generation", card.executionGeneration)
+            put("prompt_id", promptId)
+            put("answer", answers[promptId].orEmpty().filter { it.isNotBlank() }.joinToString(", "))
+        }).jsonObject
+        feed(ChatInput.Responded(promptId, statusAfterAnswer(result, CardStatus.Answered("Answered"), deadline = null)))
+    }
+
+    /**
+     * The card's status after Hermes replied to an answer. `already_resolved` is no failure: the
+     * prompt had timed out, which Hermes settles silently, when the card's [deadline] has passed,
+     * and was answered by another client otherwise.
+     */
+    private fun statusAfterAnswer(result: JsonObject, answered: CardStatus, deadline: Instant?): CardStatus = when {
+        result.string("status") != "already_resolved" -> answered
+        deadline != null && !clock().isBefore(deadline) -> CardStatus.Expired
+        else -> CardStatus.Cancelled(ANSWERED_ELSEWHERE)
     }
 
     suspend fun interrupt() {
@@ -224,12 +229,9 @@ class ChatController(
         synchronized(lock) { reattached }.await()
     }
 
-    private fun requestInput(request: RpcFrame.ServerRequest) =
-        ChatInput.Request(request, clock(), approvalTimeoutSeconds)
-
     /**
-     * Hermes does not send the approval timeout with the request; `approvals.timeout` of its config
-     * is what it waits for. Only that value is read, the rest of the config is dropped. Anything
+     * For an approval prompt without a usable `timeout_s`, `approvals.timeout` of Hermes' config is
+     * what it waits for. Only that value is read, the rest of the config is dropped. Anything
      * unusable, a failed call included, means the default.
      */
     private suspend fun loadApprovalTimeout() {
@@ -253,16 +255,18 @@ class ChatController(
     }
 
     private fun onEvent(event: RpcFrame.Event) {
+        val input = ChatInput.Event(event, clock(), approvalTimeoutSeconds)
         synchronized(lock) {
-            heldEvents?.let { it += event; return }
-            if (_state.value.liveSessionId != null) feed(ChatInput.Event(event))
+            heldEvents?.let { it += input; return }
+            if (_state.value.liveSessionId != null) feed(input)
         }
     }
 
     /**
      * Replaces the chat with the session in a `session.resume` / `session.create` result. The
      * result's `last_sequence` is the last event the snapshot contains, so events up to it are
-     * dropped as already shown; its `revision` and `execution_generation` are the session's fences.
+     * dropped as already shown; its `revision` and `execution_generation` are the session's fences,
+     * and its `prompts` are those still waiting for the user, each shown as a card.
      */
     private fun adopt(result: JsonObject, requestedStoredId: String?) {
         val messages = (result["messages"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
@@ -279,33 +283,15 @@ class ChatController(
             )
             revision = result.long("revision") ?: 0
             executionGeneration = result.long("execution_generation") ?: 0
+            val receivedAt = clock()
+            for (prompt in (result["prompts"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()) {
+                feed(ChatInput.Prompt(prompt, receivedAt, approvalTimeoutSeconds))
+            }
         }
-        // Not settled: the chat was rebuilt from this result, and a request that arrived since must keep its card.
-        feedOpenRequests(result)
     }
 
     private fun optionsIn(result: JsonObject): SessionOptions? =
         (result["info"] as? JsonObject)?.let(::sessionOptionsFrom)
-
-    /**
-     * Adds a card for each request in the result's `open_requests`. Only open_requests are
-     * replayed: they carry the srq id an answer must target. session.resume's pending_approval
-     * cannot be answered by a response frame.
-     */
-    private fun feedOpenRequests(result: JsonObject) {
-        val open = result["open_requests"] as? JsonArray ?: return
-        for (element in open) {
-            val request = element as? JsonObject ?: continue
-            val id = request.string("id") ?: continue
-            feed(requestInput(
-                RpcFrame.ServerRequest(
-                    id = id,
-                    method = request.string("method") ?: continue,
-                    params = request["params"] as? JsonObject ?: JsonObject(emptyMap()),
-                ),
-            ))
-        }
-    }
 
     /**
      * After a dropped socket the chat may have missed events, and Hermes replays none: the session
@@ -338,7 +324,7 @@ class ChatController(
             // An unfinished resync discards what it held: the chat it would apply to is out of date.
             synchronized(lock) {
                 val held = heldEvents.also { heldEvents = null }
-                if (complete) held?.forEach { feed(ChatInput.Event(it)) }
+                if (complete) held?.forEach(::feed)
             }
         }
     }
