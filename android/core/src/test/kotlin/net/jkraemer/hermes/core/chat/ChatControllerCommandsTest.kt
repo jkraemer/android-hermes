@@ -63,18 +63,12 @@ class ChatControllerCommandsTest {
     private fun refused(code: Int, message: String): suspend (JsonObject) -> Nothing = { throw RpcException(RpcError(code, message)) }
 
     @Test
-    fun titleIsSetDirectly() = test { peer, chat ->
-        peer.on("session.title", """{"title":"Trip plans"}""")
-        assertEquals(CommandOutcome.Done, chat.run("/title Trip plans"))
-        assertEquals(listOf("session.title"), peer.methods())
-        assertEquals(obj("""{"session_id":"live1","title":"Trip plans"}"""), peer.calls.last().second)
-    }
-
-    @Test
-    fun titleWithoutNameShowsUsage() = test { peer, chat ->
-        assertEquals(CommandOutcome.Done, chat.run("/title"))
-        assertEquals(listOf(ChatItem.Notice("Usage: /title <name>")), chat.items())
-        assertTrue(peer.methods().isEmpty())
+    fun titleRunsThroughSlashExec() = test { peer, chat ->
+        peer.on("slash.exec", """{"type":"exec","output":"Session title set: hello"}""")
+        assertEquals(CommandOutcome.Done, chat.run("/title hello"))
+        assertEquals(listOf("slash.exec"), peer.methods())
+        assertEquals(obj("""{"session_id":"live1","command":"title hello"}"""), peer.calls.last().second)
+        assertEquals(listOf(ChatItem.Notice("Session title set: hello")), chat.items())
     }
 
     @Test

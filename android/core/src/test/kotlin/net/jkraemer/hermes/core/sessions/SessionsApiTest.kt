@@ -55,6 +55,15 @@ class SessionsApiTest {
     }
 
     @Test
+    fun listAsksForSessionsWithMessages() = runBlocking {
+        enqueueList()
+
+        api.list()
+
+        assertEquals("1", server.takeRequest().requestUrl!!.queryParameter("min_messages"))
+    }
+
+    @Test
     fun listClampsLimit() = runBlocking {
         enqueueList()
         enqueueList()

@@ -34,7 +34,7 @@ private const val MAX_ALIAS_HOPS = 3
 private const val SKILL_DISPLAY_KIND = "skill_invocation"
 
 /**
- * Runs [command]: `/title`, `/new`, `/stop` and the option commands locally, the rest through Hermes'
+ * Runs [command]: `/new`, `/stop` and the option commands locally, the rest through Hermes'
  * `slash.exec`, with `command.dispatch` for what it answers is a skill. A failure becomes an error item.
  * [defaults] is where `/model … --global` sets Hermes' default model.
  */
@@ -51,7 +51,6 @@ suspend fun ChatController.runCommand(command: SlashCommand, catalog: CommandCat
 private suspend fun ChatController.execute(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults, hops: Int): CommandOutcome {
     val name = catalog.canonical(command.name) ?: command.name
     return when {
-        name == "/title" -> setTitle(command.arg)
         name == "/new" -> CommandOutcome.NewChat
         name == "/stop" -> CommandOutcome.Done.also { interrupt() }
         name in OPTIONS_COMMANDS && command.arg.isEmpty() -> CommandOutcome.OpenOptions
@@ -59,15 +58,6 @@ private suspend fun ChatController.execute(command: SlashCommand, typed: SlashCo
         name in OPTIONS_COMMANDS -> CommandOutcome.Done.also { runOption(name.removePrefix("/"), command.arg) }
         else -> exec(SlashCommand(name, command.arg), typed, catalog, defaults, hops)
     }
-}
-
-private suspend fun ChatController.setTitle(title: String): CommandOutcome {
-    if (title.isEmpty()) show(ChatItem.Notice("Usage: /title <name>"))
-    else call("session.title", buildJsonObject {
-        put("session_id", liveSessionId())
-        put("title", title)
-    })
-    return CommandOutcome.Done
 }
 
 /** Typed `/model` tells the chat what it did itself; one that needs the user's go-ahead first asks the screen for it. */

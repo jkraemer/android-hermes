@@ -96,6 +96,8 @@ class SessionsApi(private val baseUrl: HttpUrl, private val client: OkHttpClient
             .addQueryParameter("order", "recent")
             .addQueryParameter("archived", "exclude")
             .addQueryParameter("exclude_sources", unlistedSources)
+            // Hermes writes the session row at session.create, so chats nobody wrote in would otherwise be listed.
+            .addQueryParameter("min_messages", "1")
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
             .addQueryParameter("offset", offset.toString())
             .build()

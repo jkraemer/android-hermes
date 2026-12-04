@@ -378,9 +378,9 @@ class ChatViewModelTest {
         settleUntil { chat.commands.value != null }
 
         chat.send("/title X")
-        settleUntil { "session.title" in methods() }
+        settleUntil { "slash.exec" in methods() }
 
-        assertEquals("\"X\"", peer.calls.first { it.first == "session.title" }.second["title"].toString())
+        assertEquals("\"title X\"", peer.calls.first { it.first == "slash.exec" }.second["command"].toString())
         assertTrue(submitted().isEmpty())
     }
 
@@ -393,11 +393,11 @@ class ChatViewModelTest {
 
         chat.send("/title X")
         settle()
-        assertFalse("session.title" in methods())
+        assertFalse("slash.exec" in methods())
         assertTrue(submitted().isEmpty())
 
         gate.complete(Unit)
-        settleUntil { "session.title" in methods() }
+        settleUntil { "slash.exec" in methods() }
 
         assertEquals(1, methods().count { it == "commands.catalog" })
         assertTrue(submitted().isEmpty())
@@ -425,7 +425,7 @@ class ChatViewModelTest {
         settleUntil { chat.message.value != null }
 
         assertEquals("Couldn't load commands", chat.message.value)
-        assertFalse("session.title" in methods())
+        assertFalse("slash.exec" in methods())
         assertTrue(submitted().isEmpty())
     }
 
