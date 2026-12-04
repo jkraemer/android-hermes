@@ -1,7 +1,6 @@
 package net.jkraemer.hermes.core.rpc
 
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -57,15 +56,10 @@ class RpcFrameTest {
     }
 
     @Test
-    fun parsesServerRequest() {
-        val frame = parseFrame(
-            """{"jsonrpc":"2.0","id":"srq-0123456789ab","method":"approval","params":{"command":"ls"}}""",
-        )
-
-        assertEquals(
-            RpcFrame.ServerRequest("srq-0123456789ab", "approval", JsonObject(mapOf("command" to JsonPrimitive("ls")))),
-            frame,
-        )
+    fun serverRequestIsIgnored() {
+        assertNull(parseFrame("""{"jsonrpc":"2.0","id":"srq-0123456789ab","method":"sudo","params":{"session_id":"s1"}}"""))
+        // A numeric id does not make a request a response to one of the client's calls.
+        assertNull(parseFrame("""{"jsonrpc":"2.0","id":7,"method":"sudo","params":{}}"""))
     }
 
     @Test

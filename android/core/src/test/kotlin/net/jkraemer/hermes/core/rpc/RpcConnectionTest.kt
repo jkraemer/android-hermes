@@ -252,17 +252,33 @@ class RpcConnectionTest {
     }
 
     @Test
-    fun unsupportedServerRequestIsRejected() {
-        val socket = enqueueSocket()
+    fun serverRequestIsIgnoredAndNothingIsSentBack() {
+        // Every viewer of a session gets Hermes' server requests and the first answer settles them,
+        // so a reply from the app would take the prompt from a client that can answer it.
+        val socket = enqueueSocket { id, method, _ ->
+            if (method == "trigger") send("""{"jsonrpc":"2.0","id":"srq-1","method":"sudo","params":{}}""")
+            reply(id)
+        }
         val connection = newConnection()
-        await { connection.connect() }
 
-        socket.send("""{"jsonrpc":"2.0","id":"srq-1","method":"sudo","params":{}}""")
+        await {
+            connection.connect()
+            connection.call("trigger")
+            // Sent after the client handled the request frame, so a reply to it would arrive first.
+            connection.call("after")
+        }
 
-        val answer = socket.next { it["id"]?.jsonPrimitive?.content == "srq-1" }
-        val error = answer.getValue("error").jsonObject
-        assertEquals("-32601", error.getValue("code").jsonPrimitive.content)
-        assertEquals("not supported", error.getValue("message").jsonPrimitive.content)
+        val frames = generateSequence { socket.received.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("expected frame never arrived") }
+            .takeWhileInclusive { it["method"]?.jsonPrimitive?.content != "after" }
+            .toList()
+        assertTrue(frames.none { it["id"]?.jsonPrimitive?.content == "srq-1" })
+    }
+
+    private fun <T> Sequence<T>.takeWhileInclusive(predicate: (T) -> Boolean): Sequence<T> = sequence {
+        for (item in this@takeWhileInclusive) {
+            yield(item)
+            if (!predicate(item)) break
+        }
     }
 
     @Test

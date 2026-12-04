@@ -28,13 +28,15 @@ sealed interface RpcFrame {
 
     /** [payload] is an empty object when the server sent none. */
     data class Event(val type: String, val sessionId: String?, val seq: Long?, val payload: JsonObject) : RpcFrame
-
-    data class ServerRequest(val id: String, val method: String, val params: JsonObject) : RpcFrame
 }
 
 private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
-/** Returns null for anything that is not a frame this client understands; never throws. */
+/**
+ * Returns null for anything that is not a frame this client understands; never throws. Server
+ * requests (`sudo`, `secret`, …) are among them: Hermes sends them to every viewer of a session and
+ * the first answer settles them, so the app leaves them to a client that can answer.
+ */
 fun parseFrame(line: String): RpcFrame? {
     val root = try {
         Json.parseToJsonElement(line) as? JsonObject
@@ -50,17 +52,13 @@ fun parseFrame(line: String): RpcFrame? {
             val type = params["type"].asString() ?: return null
             RpcFrame.Event(
                 type = type,
-                // Hermes sends "" for global broadcasts such as approval.cancelled.
+                // Hermes sends "" for an event that belongs to no session.
                 sessionId = params["session_id"].asString()?.takeIf { it.isNotEmpty() },
                 seq = (params["seq"] as? JsonPrimitive)?.longOrNull,
                 payload = params["payload"] as? JsonObject ?: JsonObject(emptyMap()),
             )
         }
-        method != null -> {
-            val requestId = id?.takeIf { it.isString }?.content ?: return null
-            RpcFrame.ServerRequest(requestId, method, params ?: JsonObject(emptyMap()))
-        }
-        id != null && !id.isString -> {
+        method == null && id != null && !id.isString -> {
             val responseId = id.longOrNull ?: return null
             val error = (root["error"] as? JsonObject)?.let {
                 RpcError(

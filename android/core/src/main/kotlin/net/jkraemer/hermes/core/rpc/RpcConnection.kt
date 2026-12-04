@@ -43,7 +43,6 @@ private const val FIRST_RECONNECT_DELAY_MS = 1_000L
 private const val MAX_RECONNECT_DELAY_MS = 30_000L
 private const val READY_TIMEOUT_MS = 30_000L
 private const val NORMAL_CLOSURE = 1000
-private const val METHOD_NOT_FOUND = -32601
 private val TICKET_QUERY = Regex("""ticket=[^&\s"']*""")
 
 /** Delay before reconnect attempt number [attempt] (0-based): 1 s, doubling, capped at 30 s. */
@@ -303,19 +302,7 @@ class RpcConnection(
                 if (frame.type == "gateway.ready") link.ready.complete(Unit)
                 _events.tryEmit(frame)
             }
-            // Approvals and questions reach the app as prompt events; it answers no server request
-            // (sudo, secret, …), and declining at once spares the agent waiting out its timeout.
-            is RpcFrame.ServerRequest -> link.webSocket?.send(rejection(frame.id).toString() + "\n")
         }
-    }
-
-    private fun rejection(requestId: String) = buildJsonObject {
-        put("jsonrpc", "2.0")
-        put("id", requestId)
-        put("error", buildJsonObject {
-            put("code", METHOD_NOT_FOUND)
-            put("message", "not supported")
-        })
     }
 
     private fun dropped(link: Link, cause: IOException) {
