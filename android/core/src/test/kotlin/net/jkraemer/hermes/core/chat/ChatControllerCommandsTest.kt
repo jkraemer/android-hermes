@@ -50,7 +50,7 @@ class ChatControllerCommandsTest {
 
     private suspend fun ChatController.run(text: String) = runCommand(parseSlashCommand(text)!!, CATALOG)
 
-    private fun FakePeer.methods() = calls.map { it.first }.filter { it !in setOf("session.create", "session.events.since", "session.activate") }
+    private fun FakePeer.methods() = calls.map { it.first }.filter { it != "session.create" }
 
     private fun ChatController.items() = state.value.items
 

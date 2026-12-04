@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import net.jkraemer.hermes.core.HermesLog
 import net.jkraemer.hermes.core.auth.FileCookieStore
 import net.jkraemer.hermes.core.auth.HermesAuth
 import net.jkraemer.hermes.core.auth.LoginResult
@@ -69,8 +70,8 @@ class E2eClient private constructor(cookieFile: File) : AutoCloseable {
         }
     }
 
-    /** Created before any session is opened, so no event or request is missed. */
-    fun newChat(): ChatController = ChatController(rpc, scope).also { controllers += it }
+    /** Created before any session is opened, so no event or request is missed; [log] gets the controller's log lines. */
+    fun newChat(log: HermesLog = HermesLog.None): ChatController = ChatController(rpc, scope, log).also { controllers += it }
 
     /** Closes the TCP sockets without a WebSocket close, so [rpc] sees an unexpected drop. */
     fun dropGatewayConnection() {

@@ -24,12 +24,6 @@ internal class FakePeer : RpcPeer {
     val answers = mutableListOf<Pair<String, JsonObject>>()
     private val handlers = ConcurrentHashMap<String, suspend (JsonObject) -> JsonElement>()
 
-    init {
-        // What an idle live session answers; tests override the ones they care about.
-        on("session.events.since", """{"events":[],"latest_seq":0,"truncated":false,"epoch":"e1","open_requests":[]}""")
-        on("session.activate", activateResult())
-    }
-
     fun on(method: String, handler: suspend (JsonObject) -> JsonElement) {
         handlers[method] = handler
     }
@@ -48,7 +42,3 @@ internal class FakePeer : RpcPeer {
     fun event(type: String, payload: String = "{}", seq: Long? = null, session: String = "live1") =
         events.tryEmit(RpcFrame.Event(type, session, seq, obj(payload)))
 }
-
-/** Hermes leaves `open_requests` out of a `session.activate` result when no request is open. */
-internal fun activateResult(openRequests: String? = null) =
-    """{"session_id":"live1","messages":[],"running":false${openRequests?.let { ""","open_requests":$it""" }.orEmpty()}}"""

@@ -238,43 +238,23 @@ class ChatControllerOptionsTest {
         assertEquals(true, options(chat)?.fast)
     }
 
-    @Test
-    fun reattachTakesOptionsFromTheActivateInfo() = test { peer, chat ->
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":false,"info":{"model":"c","provider":"p"}}""")
-        peer.state.value = ConnectionState.Connecting
-        peer.state.value = ConnectionState.Ready
-
-        assertEquals("c", options(chat)?.model)
-    }
-
     private fun dropAndReturn(peer: FakePeer) {
         peer.state.value = ConnectionState.Connecting
         peer.state.value = ConnectionState.Ready
     }
 
     @Test
-    fun lazyActivateInfoKeepsOptions() = test(configSet = """{"key":"yolo","value":"1","scope":"session"}""") { peer, chat ->
-        chat.setYolo(true)
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":false,"info":{"lazy":true,"model":"a","provider":"p"}}""")
+    fun reattachTakesOptionsFromTheResumeInfo() = test { peer, chat ->
+        peer.on("session.resume", resume("""{"model":"c","provider":"p"}"""))
 
         dropAndReturn(peer)
 
-        assertEquals(BASE.copy(yolo = true), options(chat))
-    }
-
-    @Test
-    fun lazyActivateInfoIsTakenWhenTheChatHasNoOptions() = test(info = """{"lazy":true}""") { peer, chat ->
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":false,"info":{"lazy":true,"model":"a","provider":"p"}}""")
-
-        dropAndReturn(peer)
-
-        assertEquals(BASE, options(chat))
+        assertEquals("c", options(chat)?.model)
     }
 
     @Test
     fun reopenTakesWhateverTheInfoSays() = test(configSet = """{"key":"yolo","value":"1","scope":"session"}""") { peer, chat ->
         chat.setYolo(true)
-        peer.on("session.activate") { throw RpcException(RpcError(4001, "unknown session")) }
         peer.on("session.resume", resume("""{"lazy":true,"model":"a","provider":"p"}"""))
 
         dropAndReturn(peer)

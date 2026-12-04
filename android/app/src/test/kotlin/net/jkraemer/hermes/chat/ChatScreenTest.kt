@@ -108,6 +108,9 @@ class ChatScreenTest {
         viewModel.parsedReplies.value.size == count
     }
 
+    /** Returns once the chat has adopted the session Hermes answered with. */
+    private fun waitUntilOpen() = compose.waitUntil(10_000) { viewModel.chat.value.liveSessionId != null }
+
     private fun waitForText(text: String, substring: Boolean = false) = compose.waitUntil(10_000) {
         compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
     }
@@ -200,7 +203,7 @@ class ChatScreenTest {
     private fun reconnect() {
         val before = peer.calls.size
         peer.state.value = ConnectionState.Ready
-        compose.waitUntil(10_000) { peer.calls.drop(before).any { it.first == "session.events.since" } }
+        compose.waitUntil(10_000) { peer.calls.drop(before).any { it.first == "session.resume" } }
         compose.waitForIdle()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Reconnecting…").fetchSemanticsNodes().isEmpty() }
     }
@@ -233,8 +236,7 @@ class ChatScreenTest {
     fun aReconnectThatReopensTheChatShowsTheEndOfTheReplyFinishedMeanwhile() {
         streamHalfALongReply()
         dropTheConnection()
-        // Hermes reaped the detached session and finished the reply without us; the reopened transcript has all of it.
-        peer.refusing = setOf("session.activate")
+        // Hermes finished the reply while the app was away; the resumed transcript has all of it.
         peer.resume = longTranscript(6, lastReply = longReply(1, 30))
 
         reconnect()
@@ -249,8 +251,7 @@ class ChatScreenTest {
     fun aReconnectThatReopensTheChatKeepsFollowingTheReply() {
         streamHalfALongReply()
         dropTheConnection()
-        // The reopened transcript ends with the question; the reply goes on streaming.
-        peer.refusing = setOf("session.activate")
+        // The resumed transcript ends with the question; the reply goes on streaming.
         peer.resume = longTranscript(6, running = true)
 
         reconnect()
@@ -328,7 +329,7 @@ class ChatScreenTest {
     fun aReplyStaysRenderedAsItFinishesStreaming() {
         peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         val text = buildJsonObject { put("text", "Some **bold** words.\n\nA second paragraph.") }.toString()
         peer.event("message.delta", text)
         compose.waitUntil(10_000) { present("Some bold words.") }
@@ -422,7 +423,7 @@ class ChatScreenTest {
     fun toolLineCollapsesAndExpands() {
         peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         peer.event("tool.start", """{"tool_id":"t1","name":"terminal"}""")
         peer.event("tool.complete", """{"tool_id":"t1","summary":"ls -la"}""")
         peer.event("tool.start", """{"tool_id":"t2","name":"read_file"}""")
@@ -461,7 +462,7 @@ class ChatScreenTest {
     @Test
     fun sendDisabledWhileReconnecting() {
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.onNodeWithTag("composer").performTextInput("hello")
         compose.onNodeWithContentDescription("Send").assertIsEnabled()
         compose.onNodeWithText("Reconnecting…").assertDoesNotExist()
@@ -478,7 +479,7 @@ class ChatScreenTest {
     @Test
     fun sendSubmitsThePrompt() {
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.onNodeWithTag("composer").performTextInput("hello")
         compose.onNodeWithContentDescription("Send").performClick()
 
@@ -580,7 +581,7 @@ class ChatScreenTest {
     fun aFailedSendShowsAMessageInsteadOfCrashing() {
         peer.failing = setOf("prompt.submit")
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.onNodeWithTag("composer").performTextInput("hello")
         compose.onNodeWithContentDescription("Send").performClick()
 
@@ -593,7 +594,7 @@ class ChatScreenTest {
         peer.refusing = setOf("prompt.submit")
         peer.refusal = RpcError(4090, "$sentence\nDetails: session stored1 opened by cli 0m ago.", reason = "SESSION_NOT_OWNED")
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.onNodeWithTag("composer").performTextInput("hello")
         compose.onNodeWithContentDescription("Send").performClick()
 
@@ -611,7 +612,7 @@ class ChatScreenTest {
         peer.state.value = ConnectionState.Connecting
         compose.waitForIdle()
         peer.state.value = ConnectionState.Ready
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
     }
 
     @Test
@@ -625,7 +626,7 @@ class ChatScreenTest {
         compose.onNodeWithContentDescription("Send").assertIsNotEnabled()
 
         gate.complete(Unit)
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Send").assertIsEnabled()
     }
@@ -640,7 +641,7 @@ class ChatScreenTest {
         peer.failing = emptySet()
         compose.onNodeWithText("Retry").performClick()
 
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Couldn't open this chat").fetchSemanticsNodes().isEmpty() }
     }
 
@@ -721,7 +722,7 @@ class ChatScreenTest {
     private fun showOpenChat(running: Boolean = false) {
         peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":$running,"open_requests":[]}"""
         show()
-        compose.waitUntil(10_000) { peer.calls.any { it.first == "session.events.since" } }
+        waitUntilOpen()
         compose.waitForIdle()
     }
 

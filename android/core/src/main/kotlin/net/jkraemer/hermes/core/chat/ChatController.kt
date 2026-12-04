@@ -55,6 +55,10 @@ private const val APP_SURFACE = "tui"
  * One chat session: loads or creates it, keeps [state] up to date from the connection's events
  * and server requests, and sends prompts and answers. It subscribes on construction because the
  * connection does not replay events or requests to late collectors.
+ *
+ * Hermes keeps no event history to replay, so after a dropped connection the chat attaches again
+ * the way it opened: `session.resume` answers a snapshot of the session and the sequence number
+ * it reached, and live events newer than that apply on top of it.
  */
 class ChatController(
     private val peer: RpcPeer,
@@ -66,13 +70,16 @@ class ChatController(
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
-    // Every state change happens under [lock]. While a resync is replaying, live events are held
-    // back so the replay, which holds older sequence numbers, is not dropped as stale.
+    // Every state change happens under [lock]. While a resync waits for its snapshot, live events
+    // are held back, as the snapshot replaces the chat they would be applied to.
     private val lock = Any()
     private var heldEvents: MutableList<RpcFrame.Event>? = null
 
-    /** The server process' replay numbering; a different value means the server restarted. */
-    private var epoch: String? = null
+    /** The session's settings revision, a fence Hermes checks a session mutation against. */
+    @Volatile internal var revision: Long = 0
+
+    /** The session's run generation, a fence Hermes checks prompt answers and mutations against. */
+    @Volatile internal var executionGeneration: Long = 0
 
     /** How long Hermes waits for an approval, as the server's config says; read on every Ready. */
     @Volatile private var approvalTimeoutSeconds = APPROVAL_TIMEOUT_SECONDS
@@ -221,65 +228,43 @@ class ChatController(
     }
 
     /**
-     * Replaces the chat with the session in a `session.resume` / `session.create` result and
-     * anchors the replay position to the server's current one: a resumed live session keeps its
-     * event ring, whose old events the transcript already contains.
+     * Replaces the chat with the session in a `session.resume` / `session.create` result. The
+     * result's `last_sequence` is the last event the snapshot contains, so events up to it are
+     * dropped as already shown; its `revision` and `execution_generation` are the session's fences.
      */
-    private suspend fun adopt(result: JsonObject, requestedStoredId: String?) {
+    private fun adopt(result: JsonObject, requestedStoredId: String?) {
         val messages = (result["messages"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
         val running = (result["running"] as? JsonPrimitive)?.booleanOrNull ?: false
-        val live = result.string("session_id")
         synchronized(lock) {
             _state.value = reduce(
                 ChatState(
-                    liveSessionId = live,
+                    liveSessionId = result.string("session_id"),
                     storedSessionId = result.string("stored_session_id") ?: requestedStoredId,
+                    lastSeq = result.long("last_sequence") ?: 0,
                     options = optionsIn(result),
                 ),
                 ChatInput.Transcript(messages, running),
             )
-            epoch = null
+            revision = result.long("revision") ?: 0
+            executionGeneration = result.long("execution_generation") ?: 0
         }
         // Not settled: the chat was rebuilt from this result, and a request that arrived since must keep its card.
         feedOpenRequests(result)
-        if (live == null) return
-        val position = peer.call("session.events.since", sinceParams(live, Long.MAX_VALUE)).jsonObject
-        synchronized(lock) {
-            epoch = position.string("epoch")
-            val latest = (position["latest_seq"] as? JsonPrimitive)?.longOrNull ?: 0
-            _state.value = _state.value.let { it.copy(lastSeq = maxOf(it.lastSeq, latest)) }
-        }
     }
 
     private fun optionsIn(result: JsonObject): SessionOptions? =
         (result["info"] as? JsonObject)?.let(::sessionOptionsFrom)
 
-    private fun sinceParams(live: String, lastSeen: Long) = buildJsonObject {
-        put("session_id", live)
-        put("last_seen", lastSeen)
-    }
-
-    /** The status of each card the chat shows, by request id; read before a call whose reply settles them. */
-    private fun cardStatuses(): Map<String, CardStatus> = _state.value.items.mapNotNull { item ->
-        when (item) {
-            is ChatItem.Approval -> item.requestId to item.status
-            is ChatItem.Clarify -> item.requestId to item.status
-            else -> null
-        }
-    }.toMap()
-
     /**
-     * Adds a card for each request in the result's `open_requests` and returns their ids, or null
-     * when the result has no such list. Only open_requests are replayed: they carry the srq id an
-     * answer must target. session.resume's pending_approval cannot be answered by a response frame.
+     * Adds a card for each request in the result's `open_requests`. Only open_requests are
+     * replayed: they carry the srq id an answer must target. session.resume's pending_approval
+     * cannot be answered by a response frame.
      */
-    private fun feedOpenRequests(result: JsonObject): Set<String>? {
-        val open = result["open_requests"] as? JsonArray ?: return null
-        val ids = mutableSetOf<String>()
+    private fun feedOpenRequests(result: JsonObject) {
+        val open = result["open_requests"] as? JsonArray ?: return
         for (element in open) {
             val request = element as? JsonObject ?: continue
             val id = request.string("id") ?: continue
-            ids += id
             feed(requestInput(
                 RpcFrame.ServerRequest(
                     id = id,
@@ -288,44 +273,37 @@ class ChatController(
                 ),
             ))
         }
-        return ids
     }
 
     /**
-     * The result's `open_requests` is complete, so the cards in [cardsAtSend], those the chat showed
-     * when the call was sent, are settled against it.
-     */
-    private fun settleOpenRequests(result: JsonObject, cardsAtSend: Map<String, CardStatus>) {
-        val ids = feedOpenRequests(result) ?: return
-        feed(ChatInput.OpenRequests(ids, cardsAtSend))
-    }
-
-    /**
-     * After a dropped socket Hermes has detached the session and will reap it after a short grace
-     * period; only `session.activate` reattaches it. Then the events missed meanwhile are replayed.
-     * Anything that shows the server lost track of the session (activate refused, replay window
-     * passed, server restarted) falls back to a full `session.resume`.
+     * After a dropped socket the chat may have missed events, and Hermes replays none: the session
+     * is resumed by its stored id, which replaces the chat with Hermes' snapshot. Live events that
+     * arrive meanwhile are applied after it, those the snapshot already contains being dropped by
+     * their sequence number.
      */
     private suspend fun resyncAfterDrop() {
-        val live: String
-        val stored: String?
+        val stored: String
         synchronized(lock) {
-            live = _state.value.liveSessionId ?: return
-            stored = _state.value.storedSessionId
+            if (_state.value.liveSessionId == null) return
+            stored = _state.value.storedSessionId ?: return
             heldEvents = mutableListOf()
         }
         var complete = false
         try {
             try {
-                complete = reattach(live, stored)
+                open(stored)
+                log.log("resync: resumed")
+                complete = true
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: RpcException) {
+                log.log("resync: resume refused (${e.error.code} ${e.error.message})")
             } catch (e: Exception) {
-                // Dropped again or an unusable answer; the next return to Ready resyncs from the same position.
+                // Dropped again or an unusable answer; the next return to Ready resumes again.
                 log.log("resync: incomplete (${e.javaClass.simpleName})")
             }
         } finally {
-            // An unfinished resync discards what it held: applying it would move lastSeq past the gap.
+            // An unfinished resync discards what it held: the chat it would apply to is out of date.
             synchronized(lock) {
                 val held = heldEvents.also { heldEvents = null }
                 if (complete) held?.forEach { feed(ChatInput.Event(it)) }
@@ -333,68 +311,11 @@ class ChatController(
         }
     }
 
-    /** Returns true when the state is current again. */
-    private suspend fun reattach(live: String, stored: String?): Boolean {
-        val activated = try {
-            peer.call("session.activate", buildJsonObject {
-                put("session_id", live)
-                put("omit_messages", true)
-            }).jsonObject
-        } catch (e: RpcException) {
-            log.log("resync: session.activate refused (${e.error.code} ${e.error.message}), reopening")
-            return reopen(stored)
-        }
-        log.log("resync: session.activate ok")
-        // Only adds cards: a request Hermes cancelled while the app was away is settled by its
-        // cancel event in the replay, which carries the reason.
-        feedOpenRequests(activated)
-        // A session whose agent is not built answers with the profile's default route, not the picks Hermes still holds.
-        val lazy = (activated["info"] as? JsonObject)?.get("lazy") == JsonPrimitive(true)
-        if (!lazy || _state.value.options == null) optionsIn(activated)?.let { feed(ChatInput.OptionsRead(it)) }
-        val cardsAtSend = cardStatuses()
-        val missed = peer.call("session.events.since", sinceParams(live, _state.value.lastSeq)).jsonObject
-        val restarted = missed.string("epoch") != epoch
-        val latest = (missed["latest_seq"] as? JsonPrimitive)?.longOrNull ?: 0
-        val truncated = (missed["truncated"] as? JsonPrimitive)?.booleanOrNull == true
-        val reopenReason = when {
-            restarted -> "server restarted"
-            truncated -> "replay window passed"
-            latest < _state.value.lastSeq -> "server is behind the transcript"
-            else -> null
-        }
-        if (reopenReason != null) {
-            log.log("resync: $reopenReason, reopening")
-            return reopen(stored)
-        }
-        val replayed = (missed["events"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::eventFrom) }
-        replayed.forEach { feed(ChatInput.Event(it)) }
-        log.log("resync: replayed ${replayed.size} events")
-        settleOpenRequests(missed, cardsAtSend)
-        return true
-    }
-
-    private suspend fun reopen(stored: String?): Boolean {
-        if (stored == null) return false
-        return try {
-            open(stored)
-            log.log("resync: reopened")
-            true
-        } catch (e: RpcException) {
-            log.log("resync: reopen refused (${e.error.code} ${e.error.message})")
-            false
-        }
-    }
-
-    /** An `events[]` entry is the `params` object of an event frame. */
-    private fun eventFrom(params: JsonObject): RpcFrame.Event? = RpcFrame.Event(
-        type = params.string("type") ?: return null,
-        sessionId = params.string("session_id"),
-        seq = (params["seq"] as? JsonPrimitive)?.longOrNull,
-        payload = params["payload"] as? JsonObject ?: JsonObject(emptyMap()),
-    )
-
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private fun JsonObject.long(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
 
     private val ApprovalChoice.label: String
         get() = when (this) {

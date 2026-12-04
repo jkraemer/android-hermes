@@ -13,7 +13,6 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -43,7 +42,8 @@ private fun resumeResult(
     messages: String = "[]",
     openRequests: String = "[]",
     extra: String = "",
-) = """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":false,"open_requests":$openRequests$extra}"""
+    running: Boolean = false,
+) = """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"open_requests":$openRequests$extra}"""
 
 private const val APPROVAL_REQUEST =
     """{"id":"srq-1","method":"approval","params":{"session_id":"live1","request_id":"r1","command":"rm x"}}"""
@@ -333,71 +333,78 @@ class ChatControllerTest {
         assertEquals("session.interrupt" to obj("""{"session_id":"live1"}"""), peer.calls.last())
     }
 
-    private fun sinceResult(
-        events: String,
-        truncated: Boolean = false,
-        openRequests: String = "[]",
-        latestSeq: Int = 5,
-        epoch: String = "e1",
-    ) = """{"events":$events,"latest_seq":$latestSeq,"truncated":$truncated,"epoch":"$epoch","open_requests":$openRequests}"""
-
-    private fun delta(seq: Int, text: String) =
-        """{"type":"message.delta","session_id":"live1","seq":$seq,"payload":{"text":"$text"}}"""
-
     private fun dropConnection(peer: FakePeer) {
         peer.state.value = ConnectionState.Connecting
         peer.state.value = ConnectionState.Ready
     }
 
-    @Test fun resyncAfterDropDoesNotDuplicateDeltas() = test { peer, chat ->
+    @Test fun openAnchorsTheReplayPositionAtTheSnapshot() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(extra = ""","last_sequence":40"""))
+
+        chat.open("stored1")
+
+        assertEquals(40, chat.state.value.lastSeq)
+        assertEquals(listOf("session.resume"), peer.calls.map { it.first })
+    }
+
+    @Test fun adoptKeepsTheFences() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(extra = ""","revision":3,"execution_generation":2"""))
+
+        chat.open("stored1")
+
+        assertEquals(3, chat.revision)
+        assertEquals(2, chat.executionGeneration)
+    }
+
+    @Test fun aDroppedConnectionResumesTheSession() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.event("message.start", seq = 1)
-        peer.event("message.delta", """{"text":"a"}""", seq = 2)
-        peer.event("message.delta", """{"text":"b"}""", seq = 3)
-        peer.on("session.events.since", sinceResult("[${delta(2, "a")},${delta(3, "b")},${delta(4, "c")},${delta(5, "d")}]"))
+        peer.on("session.resume", resumeResult("""[{"role":"user","text":"hi"},{"role":"assistant","text":"yo"}]"""))
+        val before = peer.calls.size
 
         dropConnection(peer)
 
-        assertEquals("session.events.since" to obj("""{"session_id":"live1","last_seen":3}"""), peer.calls.last())
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("abcd", streaming = true)), chat.state.value.items)
-        assertEquals(5, chat.state.value.lastSeq)
+        assertEquals(listOf("session.resume" to obj("""{"session_id":"stored1"}""")), peer.calls.drop(before))
+        assertEquals("live1", chat.state.value.liveSessionId)
+        assertEquals(listOf(ChatItem.User("hi"), ChatItem.Assistant("yo", streaming = false)), chat.state.value.items)
     }
 
-    @Test fun resyncRestoresOpenRequests() = test { peer, chat ->
+    @Test fun eventsDuringTheResumeApplyOnceAfterIt() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.on("session.events.since", sinceResult("[]", openRequests = "[$APPROVAL_REQUEST]"))
-
-        dropConnection(peer)
-
-        assertEquals("srq-1", (chat.state.value.items.single() as ChatItem.Approval).requestId)
-    }
-
-    @Test fun truncatedReplayFallsBackToResume() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.on("session.events.since", sinceResult("[]", truncated = true))
-        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"fresh"}]"""))
-
-        dropConnection(peer)
-
-        assertEquals("session.resume" to obj("""{"session_id":"stored1"}"""), peer.calls.last { it.first == "session.resume" })
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("fresh", streaming = false)), chat.state.value.items)
-    }
-
-    @Test fun liveEventsDuringResyncAreAppliedAfterTheReplay() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.event("message.start", seq = 1)
+        val resumeAsked = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        peer.on("session.events.since") { release.await(); Json.parseToJsonElement(sinceResult("[${delta(2, "b")}]")) }
+        peer.on("session.resume") {
+            resumeAsked.complete(Unit)
+            release.await()
+            Json.parseToJsonElement(resumeResult("""[{"role":"assistant","text":"a"}]""", extra = ""","last_sequence":40""", running = true))
+        }
 
         dropConnection(peer)
-        peer.event("message.delta", """{"text":"c"}""", seq = 3)
+        assertTrue("the resume must be in flight while the events arrive", resumeAsked.isCompleted)
+        peer.event("message.delta", """{"text":"b"}""", seq = 41)
+        peer.event("message.delta", """{"text":"stale"}""", seq = 39)
         release.complete(Unit)
 
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("bc", streaming = true)), chat.state.value.items)
+        assertEquals(
+            listOf<ChatItem>(ChatItem.Assistant("a", streaming = false), ChatItem.Assistant("b", streaming = true)),
+            chat.state.value.items,
+        )
+        assertEquals(41, chat.state.value.lastSeq)
+    }
+
+    @Test fun aFailedResumeKeepsTheChatAndDropsWhatArrivedMeanwhile() = test { peer, chat ->
+        peer.on("session.create", resumeResult("""[{"role":"assistant","text":"a"}]"""))
+        chat.startNew()
+        val release = CompletableDeferred<Unit>()
+        peer.on("session.resume") { release.await(); throw IOException("dropped again") }
+
+        dropConnection(peer)
+        peer.event("message.delta", """{"text":"b"}""", seq = 1)
+        release.complete(Unit)
+
+        assertEquals(listOf<ChatItem>(ChatItem.Assistant("a", streaming = false)), chat.state.value.items)
+        assertEquals(0, chat.state.value.lastSeq)
     }
 
     @Test fun readyWithoutPriorDropDoesNotResync() = test { peer, chat ->
@@ -406,8 +413,7 @@ class ChatControllerTest {
 
         peer.state.value = ConnectionState.Ready
 
-        // session.create plus the probe that anchors the replay position; no resync follows.
-        assertEquals(listOf("session.create", "session.events.since"), peer.calls.map { it.first })
+        assertEquals(listOf("session.create"), peer.calls.map { it.first })
     }
 
     @Test fun closeStopsCollecting() = test { peer, chat ->
@@ -420,121 +426,37 @@ class ChatControllerTest {
         assertTrue(chat.state.value.items.isEmpty())
     }
 
-    private fun callNames(peer: FakePeer) = peer.calls.map { it.first }
-
-    @Test fun dropReattachesWithActivateBeforeReplayingEvents() = test { peer, chat ->
+    @Test fun logsTheResumeWithoutChatContent() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":true,"open_requests":[$APPROVAL_REQUEST]}""")
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[$APPROVAL_REQUEST]"))
-        val before = peer.calls.size
+        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"TOPSECRET"}]"""))
+        logLines.clear()
 
         dropConnection(peer)
 
-        assertEquals(listOf("session.activate", "session.events.since"), peer.calls.drop(before).map { it.first })
-        assertEquals(obj("""{"session_id":"live1","omit_messages":true}"""), peer.calls[before].second)
-        val card = chat.state.value.items.single() as ChatItem.Approval
-        assertEquals("srq-1", card.requestId)
-        assertEquals(CardStatus.Open, card.status)
+        assertEquals(listOf("resync: resumed"), logLines.toList())
     }
 
-    @Test fun logsTheReattachAndTheReplayWithoutChatContent() = test { peer, chat ->
+    @Test fun logsWhyTheResumeWasRefused() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.event("message.start", seq = 1)
-        peer.on("session.events.since", sinceResult("[${delta(2, "TOPSECRET")},${delta(3, "TOPSECRET")}]", latestSeq = 3))
+        peer.on("session.resume") { throw RpcException(RpcError(4007, "session not found")) }
         logLines.clear()
 
         dropConnection(peer)
 
-        assertEquals(listOf("resync: session.activate ok", "resync: replayed 2 events"), logLines.toList())
-    }
-
-    @Test fun logsWhyTheStoredSessionWasReopened() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.on("session.activate") { throw RpcException(RpcError(4007, "session not found")) }
-        peer.on("session.resume", resumeResult())
-        logLines.clear()
-
-        dropConnection(peer)
-
-        assertEquals(
-            listOf("resync: session.activate refused (4007 session not found), reopening", "resync: reopened"),
-            logLines.toList(),
-        )
-
-        peer.on("session.activate", activateResult())
-        peer.on("session.events.since", sinceResult("[]", epoch = "e2", latestSeq = 0))
-        logLines.clear()
-
-        dropConnection(peer)
-
-        assertEquals(
-            listOf("resync: session.activate ok", "resync: server restarted, reopening", "resync: reopened"),
-            logLines.toList(),
-        )
+        assertEquals(listOf("resync: resume refused (4007 session not found)"), logLines.toList())
     }
 
     @Test fun logsAResyncThatCouldNotFinish() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.on("session.events.since") { throw IOException("dropped again") }
+        peer.on("session.resume") { throw IOException("dropped again") }
         logLines.clear()
 
         dropConnection(peer)
 
-        assertEquals(listOf("resync: session.activate ok", "resync: incomplete (IOException)"), logLines.toList())
-    }
-
-    @Test fun reopenedLiveSessionDropDoesNotReplayOldEvents() = test { peer, chat ->
-        // session.resume reuses the live sid, so its ring still holds seqs 1-7 from before the open.
-        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"yo"}]"""))
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 7))
-        chat.open("stored1")
-        peer.on("session.events.since", sinceResult((3..7).joinToString(",", "[", "]") { delta(it, "x") }, latestSeq = 7))
-
-        dropConnection(peer)
-
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("yo", streaming = false)), chat.state.value.items)
-        assertEquals(7, chat.state.value.lastSeq)
-    }
-
-    @Test fun serverRestartReopensStoredSession() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.on("session.events.since", sinceResult("[]", epoch = "e2", latestSeq = 0))
-        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"fresh"}]"""))
-
-        dropConnection(peer)
-
-        assertEquals("session.resume" to obj("""{"session_id":"stored1"}"""), peer.calls.last { it.first == "session.resume" })
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("fresh", streaming = false)), chat.state.value.items)
-    }
-
-    @Test fun lowerLatestSeqThanSeenReopensStoredSession() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.event("message.start", seq = 1)
-        peer.event("message.delta", """{"text":"a"}""", seq = 2)
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0))
-        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"fresh"}]"""))
-
-        dropConnection(peer)
-
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("fresh", streaming = false)), chat.state.value.items)
-    }
-
-    @Test fun activateRefusedReopensStoredSession() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.on("session.activate") { throw RpcException(RpcError(4007, "session not found")) }
-        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"fresh"}]"""))
-
-        dropConnection(peer)
-
-        assertEquals(listOf<ChatItem>(ChatItem.Assistant("fresh", streaming = false)), chat.state.value.items)
-        assertEquals("live1", chat.state.value.liveSessionId)
+        assertEquals(listOf("resync: incomplete (IOException)"), logLines.toList())
     }
 
     @Test fun failedSendAddsErrorAndStopsRunning() = test { peer, chat ->
@@ -589,13 +511,11 @@ class ChatControllerTest {
         peer.on("session.create", resumeResult())
         chat.startNew()
         val emitted = CopyOnWriteArrayList<String>()
-        peer.on("session.events.since") { params ->
-            val from = params["last_seen"]!!.jsonPrimitive.content.toLong().coerceAtMost(emitted.size.toLong()).toInt()
+        peer.on("session.resume") {
+            // Hermes' snapshot: the reply so far as one message, and the sequence it reached.
             val snapshot = emitted.toList()
-            Json.parseToJsonElement(sinceResult(
-                (from + 1..snapshot.size).joinToString(",", "[", "]") { delta(it, snapshot[it - 1]) },
-                latestSeq = snapshot.size,
-            ))
+            val messages = if (snapshot.isEmpty()) "[]" else """[{"role":"assistant","text":"${snapshot.joinToString("")}"}]"""
+            Json.parseToJsonElement(resumeResult(messages, extra = ""","last_sequence":${snapshot.size}""", running = true))
         }
         try {
             val producer = launch(Dispatchers.Default) {
@@ -612,154 +532,22 @@ class ChatControllerTest {
             }
             dropConnection(peer)
             val expected = (1..total).joinToString("") { ('a' + it % 26).toString() }
+            // The last resume's snapshot and the deltas after it may show as two messages; their text must be the reply once.
+            fun shownText() = chat.state.value.items.joinToString("") { (it as ChatItem.Assistant).markdown }
             val arrived = withTimeoutOrNull(20_000) {
-                while ((chat.state.value.items.lastOrNull() as? ChatItem.Assistant)?.markdown != expected) delay(20)
+                while (shownText() != expected) delay(20)
             }
             if (arrived == null) {
                 // Rare under heavy load and never reproduced: say whether text was lost, doubled or just late.
                 val items = chat.state.value.items
-                val text = (items.lastOrNull() as? ChatItem.Assistant)?.markdown.orEmpty()
+                val text = shownText()
                 val diverges = text.zip(expected).indexOfFirst { (a, b) -> a != b }.takeIf { it >= 0 } ?: minOf(text.length, expected.length)
                 fail("after 20 s: ${items.size} items, text ${text.length} of ${expected.length} chars, first divergence at $diverges, lastSeq ${chat.state.value.lastSeq}")
             }
-            assertEquals(1, chat.state.value.items.size)
         } finally {
             chat.close()
             scope.cancel()
         }
-    }
-
-    @Test fun cardsAnsweredElsewhereAreCancelledAfterReattach() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST,$CLARIFY_REQUEST]"))
-        chat.open("stored1")
-        // The other client answered both; Hermes lists neither any more and emits no event.
-        peer.on("session.activate", activateResult())
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[]"))
-
-        dropConnection(peer)
-
-        assertEquals(
-            listOf(CardStatus.Cancelled("answered elsewhere"), CardStatus.Cancelled("answered elsewhere")),
-            cardStatuses(chat),
-        )
-    }
-
-    @Test fun cardMissingFromEventsSinceIsCancelled() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
-        chat.open("stored1")
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":false,"open_requests":[$APPROVAL_REQUEST]}""")
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[]"))
-
-        dropConnection(peer)
-
-        assertEquals(CardStatus.Cancelled("answered elsewhere"), (chat.state.value.items.single() as ChatItem.Approval).status)
-    }
-
-    @Test fun answeredCardStillListedGoesBackToOpen() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST,$CLARIFY_REQUEST]"))
-        chat.open("stored1")
-        chat.answerApproval("srq-1", ApprovalChoice.ONCE)
-        chat.answerClarify("srq-2", mapOf("q1" to listOf("red"), "q2" to listOf("a")))
-        // The answer frames were lost: Hermes still waits on both.
-        peer.on("session.activate", """{"session_id":"live1","messages":[],"running":false,"open_requests":[$APPROVAL_REQUEST,$CLARIFY_REQUEST]}""")
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[$APPROVAL_REQUEST,$CLARIFY_REQUEST]"))
-
-        dropConnection(peer)
-
-        assertEquals(listOf(CardStatus.Open, CardStatus.Open), cardStatuses(chat))
-    }
-
-    private fun cardStatuses(chat: ChatController) =
-        chat.state.value.items.map { (it as? ChatItem.Approval)?.status ?: (it as ChatItem.Clarify).status }
-
-    private val lateApproval = RpcFrame.ServerRequest(
-        "srq-3", "approval", obj("""{"session_id":"live1","request_id":"r3","command":"make"}"""),
-    )
-
-    /** Hermes took its snapshot, then a new approval's frame reached the app before the reply did. */
-    private suspend fun deliverLateApproval(peer: FakePeer, chat: ChatController) {
-        peer.serverRequests.tryEmit(lateApproval)
-        chat.state.first { state -> state.items.any { it is ChatItem.Approval && it.requestId == "srq-3" } }
-    }
-
-    @Test fun requestArrivingWhileEventsSinceIsAnsweredStaysOpen() = test { peer, chat ->
-        peer.on("session.create", resumeResult())
-        chat.startNew()
-        peer.on("session.events.since") {
-            deliverLateApproval(peer, chat)
-            Json.parseToJsonElement(sinceResult("[]", latestSeq = 0, openRequests = "[]"))
-        }
-
-        dropConnection(peer)
-
-        val card = chat.state.value.items.single() as ChatItem.Approval
-        assertEquals("srq-3", card.requestId)
-        assertEquals(CardStatus.Open, card.status)
-    }
-
-    @Test fun requestArrivingWhileActivateIsAnsweredStaysOpen() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
-        chat.open("stored1")
-        peer.on("session.activate") {
-            deliverLateApproval(peer, chat)
-            Json.parseToJsonElement(activateResult(openRequests = "[$APPROVAL_REQUEST]"))
-        }
-        val late = """{"id":"srq-3","method":"approval","params":${lateApproval.params}}"""
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[$APPROVAL_REQUEST,$late]"))
-
-        dropConnection(peer)
-
-        assertEquals(listOf("srq-1", "srq-3"), chat.state.value.items.map { (it as ChatItem.Approval).requestId })
-        assertEquals(listOf(CardStatus.Open, CardStatus.Open), cardStatuses(chat))
-    }
-
-    @Test fun requestThatTimedOutWhileAwayIsExpiredAfterReattach() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
-        chat.open("stored1")
-        // While the app was away Hermes timed the approval out and asked a question that is still open.
-        peer.on("session.activate", activateResult(openRequests = "[$CLARIFY_REQUEST]"))
-        val timedOut = """{"type":"request.cancel","session_id":"live1","seq":1,"payload":{"id":"srq-1","method":"approval","reason":"timeout"}}"""
-        peer.on("session.events.since", sinceResult("[$timedOut]", latestSeq = 1, openRequests = "[$CLARIFY_REQUEST]"))
-
-        dropConnection(peer)
-
-        assertEquals(listOf(CardStatus.Expired, CardStatus.Open), cardStatuses(chat))
-    }
-
-    @Test fun cardAnsweredWhileEventsSinceIsInFlightKeepsItsAnswer() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
-        chat.open("stored1")
-        peer.on("session.events.since") {
-            // Hermes settles the answer frame at once, but its snapshot was taken before it did.
-            chat.answerApproval("srq-1", ApprovalChoice.ONCE)
-            Json.parseToJsonElement(sinceResult("[]", latestSeq = 0, openRequests = "[$APPROVAL_REQUEST]"))
-        }
-
-        dropConnection(peer)
-
-        assertEquals(listOf("srq-1" to obj("""{"choice":"once"}""")), peer.answers)
-        assertEquals(CardStatus.Answered("Allowed once"), (chat.state.value.items.single() as ChatItem.Approval).status)
-
-        // Had that answer frame been lost, the next resync, sent after the answer, reopens the card.
-        peer.on("session.events.since", sinceResult("[]", latestSeq = 0, openRequests = "[$APPROVAL_REQUEST]"))
-
-        dropConnection(peer)
-
-        assertEquals(CardStatus.Open, (chat.state.value.items.single() as ChatItem.Approval).status)
-    }
-
-    @Test fun cancelHeldWhileEventsSinceIsInFlightShowsItsReason() = test { peer, chat ->
-        peer.on("session.resume", resumeResult(openRequests = "[$APPROVAL_REQUEST]"))
-        chat.open("stored1")
-        peer.on("session.events.since") {
-            // Hermes read its replay, then timed the approval out before listing the open requests.
-            peer.event("request.cancel", """{"id":"srq-1","method":"approval","reason":"timeout"}""", seq = 1)
-            Json.parseToJsonElement(sinceResult("[]", latestSeq = 0, openRequests = "[]"))
-        }
-
-        dropConnection(peer)
-
-        assertEquals(CardStatus.Expired, (chat.state.value.items.single() as ChatItem.Approval).status)
     }
 
     @Test fun answerApprovalAfterDeadlineIsRefused() = runTest(UnconfinedTestDispatcher()) {

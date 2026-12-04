@@ -45,7 +45,6 @@ internal class FakePeer : RpcPeer {
             results[method] ?: when (method) {
                 "commands.catalog" -> COMMANDS_CATALOG
                 "session.resume", "session.create" -> resume
-                "session.events.since" -> """{"events":[],"latest_seq":0,"truncated":false,"epoch":"e1","open_requests":[]}"""
                 else -> "{}"
             },
         )
