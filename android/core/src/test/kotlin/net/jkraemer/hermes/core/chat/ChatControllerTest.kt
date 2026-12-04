@@ -407,6 +407,68 @@ class ChatControllerTest {
         assertEquals(0, chat.state.value.lastSeq)
     }
 
+    /** A chat whose reconnect resync is waiting for [release] to answer its `session.resume`. */
+    private suspend fun resumingChat(peer: FakePeer, chat: ChatController, release: CompletableDeferred<Unit>, fails: Boolean = false) {
+        peer.on("session.create", resumeResult())
+        peer.on("prompt.submit", "{}")
+        peer.on("session.interrupt", "{}")
+        chat.startNew()
+        peer.on("session.resume") {
+            release.await()
+            if (fails) throw IOException("dropped again")
+            Json.parseToJsonElement(resumeResult())
+        }
+        dropConnection(peer)
+    }
+
+    private fun FakePeer.callsOf(method: String) = calls.filter { it.first == method }
+
+    @Test fun aSendRightAfterTheReconnectWaitsForTheResume() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        resumingChat(peer, chat, release)
+
+        val sending = launch { chat.send("x") }
+        assertTrue("no prompt.submit before the session is resumed", peer.callsOf("prompt.submit").isEmpty())
+        release.complete(Unit)
+        sending.join()
+
+        assertEquals(1, peer.callsOf("prompt.submit").size)
+    }
+
+    @Test fun anInterruptRightAfterTheReconnectWaitsForTheResume() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        resumingChat(peer, chat, release)
+
+        val interrupting = launch { chat.interrupt() }
+        assertTrue(peer.callsOf("session.interrupt").isEmpty())
+        release.complete(Unit)
+        interrupting.join()
+
+        assertEquals(1, peer.callsOf("session.interrupt").size)
+    }
+
+    @Test fun aSendWaitingForAFailedResumeGoesAhead() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        resumingChat(peer, chat, release, fails = true)
+
+        val sending = launch { chat.send("x") }
+        release.complete(Unit)
+        sending.join()
+
+        assertEquals(1, peer.callsOf("prompt.submit").size)
+    }
+
+    @Test fun aSendWhileDisconnectedDoesNotWaitForTheReconnect() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        peer.on("prompt.submit", "{}")
+        chat.startNew()
+        peer.state.value = ConnectionState.Connecting
+
+        chat.send("x")
+
+        assertEquals(1, peer.callsOf("prompt.submit").size)
+    }
+
     @Test fun readyWithoutPriorDropDoesNotResync() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()

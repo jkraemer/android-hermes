@@ -1,6 +1,7 @@
 package net.jkraemer.hermes.core.chat
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -75,6 +76,12 @@ class ChatController(
     private val lock = Any()
     private var heldEvents: MutableList<RpcFrame.Event>? = null
 
+    /**
+     * Completed while the session is attached to the current socket; replaced by an open one when
+     * the controller sees the connection drop, and completed when the resync after it ends.
+     */
+    private var reattached = CompletableDeferred(Unit)
+
     /** The session's settings revision, a fence Hermes checks a session mutation against. */
     @Volatile internal var revision: Long = 0
 
@@ -103,6 +110,7 @@ class ChatController(
                     if (connection == ConnectionState.Connecting) {
                         dropped = true
                         resync?.cancel()
+                        synchronized(lock) { if (reattached.isCompleted) reattached = CompletableDeferred() }
                     } else if (connection == ConnectionState.Ready) {
                         scope.launch { loadApprovalTimeout() }
                         if (dropped) {
@@ -112,6 +120,8 @@ class ChatController(
                             resync = scope.launch {
                                 previous?.cancelAndJoin()
                                 resyncAfterDrop()
+                                // Not reached when cancelled by a newer drop, whose resync completes it instead.
+                                synchronized(lock) { reattached.complete(Unit) }
                             }
                         }
                     }
@@ -132,6 +142,8 @@ class ChatController(
 
     /** Submits [text] to the model; the chat shows [shownAs] in a row of [displayKind] instead when it differs. */
     internal suspend fun submit(text: String, shownAs: String = text, displayKind: String? = null) {
+        // Before the user row is added: the resume replaces the chat.
+        awaitReattached()
         val live = requireLiveSession()
         feed(ChatInput.UserSent(shownAs, displayKind))
         try {
@@ -148,6 +160,7 @@ class ChatController(
     }
 
     suspend fun answerApproval(requestId: String, choice: ApprovalChoice) {
+        awaitReattached()
         // Past its deadline Hermes has already denied the request; a late answer would only be misreported.
         val open = _state.value.items.any {
             it is ChatItem.Approval && it.requestId == requestId && it.status == CardStatus.Open && clock().isBefore(it.deadline)
@@ -158,6 +171,7 @@ class ChatController(
     }
 
     suspend fun answerClarify(requestId: String, answers: Map<String, List<String>>) {
+        awaitReattached()
         val card = _state.value.items.firstOrNull {
             it is ChatItem.Clarify && it.requestId == requestId && it.status == CardStatus.Open
         } as ChatItem.Clarify? ?: throw AnswerRefusedException(requestId)
@@ -175,22 +189,40 @@ class ChatController(
     }
 
     suspend fun interrupt() {
+        awaitReattached()
         peer.call("session.interrupt", buildJsonObject { put("session_id", requireLiveSession()) })
     }
 
     fun close() {
         resync?.cancel()
         collectors.forEach { it.cancel() }
+        synchronized(lock) { reattached.complete(Unit) }
     }
 
     internal fun liveSessionId(): String = requireLiveSession()
 
-    internal suspend fun call(method: String, params: JsonObject, timeoutMs: Long = 30_000): JsonObject =
-        peer.call(method, params, timeoutMs).jsonObject
+    internal suspend fun call(method: String, params: JsonObject, timeoutMs: Long = 30_000): JsonObject {
+        awaitReattached()
+        return peer.call(method, params, timeoutMs).jsonObject
+    }
 
     /** A `config.set` call; the result is Hermes' key/value answer. */
-    internal suspend fun configSet(params: JsonObject, timeoutMs: Long = 30_000): JsonObject =
-        peer.call("config.set", params, timeoutMs).jsonObject
+    internal suspend fun configSet(params: JsonObject, timeoutMs: Long = 30_000): JsonObject {
+        awaitReattached()
+        return peer.call("config.set", params, timeoutMs).jsonObject
+    }
+
+    /**
+     * Waits for a resync after a dropped connection to end, as Hermes refuses session calls on a
+     * socket the session has not been resumed on. A call made once the connection is Ready cannot
+     * slip past it: the wait is armed when the controller sees Connecting, and RpcConnection stays
+     * Connecting for at least its reconnect delay and handshake before Ready. While the connection
+     * is not Ready no resync can run, so the call goes ahead and fails as it would have.
+     */
+    private suspend fun awaitReattached() {
+        if (peer.state.value != ConnectionState.Ready) return
+        synchronized(lock) { reattached }.await()
+    }
 
     private fun requestInput(request: RpcFrame.ServerRequest) =
         ChatInput.Request(request, clock(), approvalTimeoutSeconds)

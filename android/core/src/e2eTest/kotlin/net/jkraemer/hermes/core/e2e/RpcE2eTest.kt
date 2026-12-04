@@ -1,6 +1,5 @@
 package net.jkraemer.hermes.core.e2e
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -85,15 +84,12 @@ class RpcE2eTest {
     @Test
     fun reattachKeepsSessionAliveAfterDrop() = runBlocking {
         val app = E2eClient.connect(folder.newFile()).also { client = it }
-        val resumed = CompletableDeferred<Unit>()
-        val chat = app.newChat { if (it == "resync: resumed") resumed.complete(Unit) }.also { it.startNew() }
+        val chat = app.newChat().also { it.startNew() }
         val live = chat.state.value.liveSessionId!!
 
         app.dropGatewayConnection()
         withTimeout(30_000) { app.rpc.state.first { it == ConnectionState.Connecting } }
         withTimeout(60_000) { app.rpc.state.first { it == ConnectionState.Ready } }
-        // Hermes refuses a send on the new connection until the session is resumed on it.
-        withTimeout(30_000) { resumed.await() }
 
         assertEquals("the session must be reattached, not reopened under a new id", live, chat.state.value.liveSessionId)
         chat.sendAndAwaitReply("Reply with exactly the word: pong", "pong")
