@@ -2,13 +2,17 @@ package net.jkraemer.hermes.core.e2e
 
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.cron.CronRun
 import org.junit.Assert.assertEquals
 import java.util.UUID
+
+private const val INBOX_FILING_TIMEOUT_MS = 30_000L
 
 /** A job prompt whose run reports the single word cron-ok. */
 const val REPORTING_JOB_PROMPT =
@@ -40,6 +44,20 @@ suspend fun E2eClient.runOnce(jobId: String): CronRun {
     val runs = cron.runs(jobId).runs
     assertEquals("runs of $jobId: $runs", 1, runs.size)
     return runs.single()
+}
+
+/**
+ * Waits until Hermes has filed the finished [run] to its Inbox, which it does a few seconds after the run ended
+ * (after `trigger` answered). Only a filed run's chat takes a reply; one sent before is refused as read-only.
+ */
+suspend fun E2eClient.awaitFiledToInbox(run: CronRun) {
+    val deadline = System.currentTimeMillis() + INBOX_FILING_TIMEOUT_MS
+    while (true) {
+        val items = rpc.call("inbox.list").jsonObject.getValue("items").jsonArray.map { it.jsonObject }
+        if (items.any { it.getValue("session_id").jsonPrimitive.content == run.sessionId && !it.getValue("running").jsonPrimitive.boolean }) return
+        if (System.currentTimeMillis() > deadline) throw AssertionError("run ${run.sessionId} was not filed to the Inbox within ${INBOX_FILING_TIMEOUT_MS / 1000} s: $items")
+        delay(500)
+    }
 }
 
 /** Waits up to [timeoutMs] for the scheduler to have run the job once to the end; null when it has not. */

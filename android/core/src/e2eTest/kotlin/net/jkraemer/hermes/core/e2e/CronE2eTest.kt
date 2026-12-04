@@ -90,6 +90,7 @@ class CronE2eTest {
             REPORTING_JOB_PROMPT,
         )
         val run = app.runOnce(job)
+        app.awaitFiledToInbox(run)
 
         // What the feed's composer does: open the run's session and send the reply there.
         val chat = app.newChat()
@@ -113,6 +114,7 @@ class CronE2eTest {
             REPORTING_JOB_PROMPT,
         )
         val run = app.runOnce(job)
+        app.awaitFiledToInbox(run)
         val chat = app.newChat()
         chat.open(run.sessionId)
 
