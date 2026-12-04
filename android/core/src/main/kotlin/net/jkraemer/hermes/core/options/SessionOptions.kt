@@ -91,9 +91,10 @@ suspend fun ChatController.switchModel(ref: ModelRef, confirm: String? = null): 
  * Typed `/model <args>`, with [args] `<model> [--provider <p>] [--global|--session]`, which tells the chat what it
  * did. The session switches in every case; `--global` also makes the model Hermes' default through [defaults], with
  * the provider Hermes resolved for the session when none was typed. Hermes needs a provider for its default, so
- * without one the default stays as it was. The chat shows what became of the session before what became of the
- * default, so a refused default does not read as a failed switch. [confirm] is as for [switchModel]; a switch that
- * still needs confirmation tells the chat nothing yet.
+ * without one the default stays as it was; so it does when Hermes wants a confirmation for a model the session pick
+ * did not get past its price check (a deferred pick). The chat shows what became of the session before what became
+ * of the default, so a refused default does not read as a failed switch. [confirm] is as for [switchModel]; a
+ * switch that still needs confirmation tells the chat nothing yet.
  */
 suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults, confirm: String? = null): ModelSwitch {
     val words = args.trim().split(WHITESPACE).filter { it.isNotEmpty() }
@@ -113,11 +114,17 @@ suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults
         if (global) show(ChatItem.Notice("Default model unchanged: add $PROVIDER_FLAG <name> to set it"))
         return sessionSwitch
     }
+    // A deferred pick has not been through Hermes' expensive-model check yet; an applied or confirmed one has.
+    val confirmed = sessionSwitch is ModelSwitch.Applied || confirm != null
     val switch = try {
-        defaults.setMain(ModelRef(provider = provider, model = result.text("model") ?: model))
+        defaults.setMain(ModelRef(provider = provider, model = result.text("model") ?: model), confirmed)
         if (sessionSwitch is ModelSwitch.Applied) sessionSwitch.copy(scope = GLOBAL_SCOPE) else sessionSwitch
     } catch (e: CancellationException) {
         throw e
+    } catch (e: ConfirmationRequiredException) {
+        showModelSwitch(sessionSwitch)
+        show(ChatItem.Notice("Default model unchanged: ${e.message}"))
+        return sessionSwitch
     } catch (e: Exception) {
         showModelSwitch(sessionSwitch)
         show(ChatItem.Error("Couldn't set the default model: ${e.message ?: e.javaClass.simpleName}"))

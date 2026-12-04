@@ -27,7 +27,8 @@ class RpcFrameTest {
         val frame = parseFrame(
             """{"jsonrpc":"2.0","id":9,"error":{"code":4090,"message":"This chat is open elsewhere.","data":{"reason":"SESSION_NOT_OWNED"}}}""",
         )
-        assertEquals("SESSION_NOT_OWNED", (frame as RpcFrame.Response).error?.reason)
+        val data = buildJsonObject { put("reason", "SESSION_NOT_OWNED") }
+        assertEquals(RpcFrame.Response(9, null, RpcError(4090, "This chat is open elsewhere.", reason = "SESSION_NOT_OWNED", data = data)), frame)
     }
 
     @Test

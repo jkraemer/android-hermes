@@ -3,6 +3,7 @@ package net.jkraemer.hermes.core.options
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -22,21 +23,28 @@ class ModelDefaults(private val baseUrl: HttpUrl, private val client: OkHttpClie
     private val jsonMediaType = "application/json".toMediaType()
 
     /**
-     * Makes [ref] Hermes' main model. It skips Hermes' expensive-model check: the app sets a default only after the
-     * session switched to the same model, which passed that check or was confirmed by the user. A refusal throws
-     * an [IOException] with Hermes' reason.
+     * Makes [ref] Hermes' main model. [confirmed] skips Hermes' expensive-model check, for a model the session switch
+     * already passed it with or the user confirmed; otherwise Hermes checks the price, and a model it would ask about
+     * throws a [ConfirmationRequiredException] with Hermes' message, the default left as it was. Any other refusal
+     * throws an [IOException].
      */
-    suspend fun setMain(ref: ModelRef) = withContext(Dispatchers.IO) {
+    suspend fun setMain(ref: ModelRef, confirmed: Boolean) = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("scope", "main")
             put("provider", ref.provider)
             put("model", ref.model)
-            put("confirm_expensive_model", true)
+            if (confirmed) put("confirm_expensive_model", true)
         }.toString()
         val url = baseUrl.newBuilder().addPathSegments("api/model/set").build()
         val answer = Json.parseToJsonElement(client.bodyOf(Request.Builder().url(url).post(body.toRequestBody(jsonMediaType)).build())).jsonObject
-        if ((answer["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
-            throw IOException((answer["confirm_message"] as? JsonPrimitive)?.contentOrNull ?: "Hermes did not set the default model")
-        }
+        if (answer.flag("ok")) return@withContext
+        val message = (answer["confirm_message"] as? JsonPrimitive)?.contentOrNull
+        if (answer.flag("confirm_required")) throw ConfirmationRequiredException(message.orEmpty())
+        throw IOException(message ?: "Hermes did not set the default model")
     }
+
+    private fun JsonObject.flag(key: String) = (this[key] as? JsonPrimitive)?.booleanOrNull == true
 }
+
+/** Hermes would set the default model only once the user confirmed it; [message] says why. */
+class ConfirmationRequiredException(message: String) : Exception(message)

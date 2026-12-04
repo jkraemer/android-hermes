@@ -29,7 +29,7 @@ class ModelDefaultsTest {
     fun setMainPostsTheMainAssignment() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"ok":true,"scope":"main","provider":"p","model":"m"}"""))
 
-        defaults.setMain(ModelRef(provider = "p", model = "m"))
+        defaults.setMain(ModelRef(provider = "p", model = "m"), confirmed = true)
 
         val request = server.takeRequest()
         assertEquals("POST", request.method)
@@ -41,14 +41,38 @@ class ModelDefaultsTest {
     }
 
     @Test
-    fun aRefusalThrows() = runBlocking {
+    fun anUnconfirmedModelIsLeftToHermesPriceCheck() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        defaults.setMain(ModelRef(provider = "p", model = "m"), confirmed = false)
+
+        assertEquals(
+            Json.parseToJsonElement("""{"scope":"main","provider":"p","model":"m"}"""),
+            Json.parseToJsonElement(server.takeRequest().body.readUtf8()),
+        )
+    }
+
+    @Test
+    fun aConfirmationRequiredAnswerIsReported() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"ok":false,"confirm_required":true,"confirm_message":"costly"}"""))
 
         try {
-            defaults.setMain(ModelRef(provider = "p", model = "m"))
+            defaults.setMain(ModelRef(provider = "p", model = "m"), confirmed = false)
+            fail("expected ConfirmationRequiredException")
+        } catch (e: ConfirmationRequiredException) {
+            assertEquals("costly", e.message)
+        }
+    }
+
+    @Test
+    fun aRefusalThrows() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":false}"""))
+
+        try {
+            defaults.setMain(ModelRef(provider = "p", model = "m"), confirmed = true)
             fail("expected IOException")
         } catch (e: IOException) {
-            assertEquals("costly", e.message)
+            assertEquals("Hermes did not set the default model", e.message)
         }
     }
 }

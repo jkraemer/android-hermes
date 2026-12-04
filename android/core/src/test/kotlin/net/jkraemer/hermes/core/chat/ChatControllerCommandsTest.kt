@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import net.jkraemer.hermes.core.commands.CommandOutcome
 import net.jkraemer.hermes.core.commands.commandCatalogFrom
@@ -114,6 +115,7 @@ class ChatControllerCommandsTest {
         assertEquals(listOf("session.mutate"), peer.methods())
         assertEquals(obj("""{"model":"m","provider":"p"}"""), peer.calls.last().second["payload"])
         assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
+        assertEquals(JsonPrimitive(true), defaults.bodies.single()["confirm_expensive_model"])
         assertEquals(listOf(ChatItem.Notice("Model: m (global)")), chat.items())
     }
 
@@ -135,14 +137,38 @@ class ChatControllerCommandsTest {
 
     @Test
     fun aFailedDefaultShowsTheSessionSwitchFirst() = test { peer, chat ->
-        val refusing = RecordingModelDefaults("""{"ok":false,"confirm_required":true,"confirm_message":"costly"}""")
+        val refusing = RecordingModelDefaults("""{"ok":false}""")
         peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"m","provider":"p"}""")
 
         assertEquals(CommandOutcome.Done, chat.run("/model m --provider p --global", refusing))
 
         assertEquals(listOf(ModelRef(provider = "p", model = "m")), refusing.mains())
         assertEquals(
-            listOf(ChatItem.Notice("Model: m (session)"), ChatItem.Error("Couldn't set the default model: costly")),
+            listOf(ChatItem.Notice("Model: m (session)"), ChatItem.Error("Couldn't set the default model: Hermes did not set the default model")),
+            chat.items(),
+        )
+    }
+
+    @Test
+    fun deferredGlobalPickLetsHermesCheckThePrice() = test { peer, chat ->
+        peer.on("session.mutate", """{"status":"deferred","model":"m","revision":1,"execution_generation":0}""")
+
+        chat.run("/model m --provider p --global")
+
+        assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
+        assertTrue("confirm_expensive_model" !in defaults.bodies.single())
+        assertEquals(listOf(ChatItem.Notice("Model: m from the next message")), chat.items())
+    }
+
+    @Test
+    fun aDefaultNeedingConfirmationIsLeftUnchanged() = test { peer, chat ->
+        val asking = RecordingModelDefaults("""{"ok":false,"confirm_required":true,"confirm_message":"costly"}""")
+        peer.on("session.mutate", """{"status":"deferred","model":"m","revision":1,"execution_generation":0}""")
+
+        assertEquals(CommandOutcome.Done, chat.run("/model m --provider p --global", asking))
+
+        assertEquals(
+            listOf(ChatItem.Notice("Model: m from the next message"), ChatItem.Notice("Default model unchanged: costly")),
             chat.items(),
         )
     }
