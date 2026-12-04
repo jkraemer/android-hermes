@@ -51,7 +51,7 @@ class CommandsE2eTest {
         val liveId = chat.state.value.liveSessionId!!
         val catalog = app.rpc.commandCatalog(liveId)
 
-        chat.runCommand(parseSlashCommand("/status")!!, catalog)
+        chat.runCommand(parseSlashCommand("/status")!!, catalog, app.modelDefaults)
 
         val notice = chat.state.value.items.last()
         assertTrue("no notice: ${chat.state.value.items}", notice is ChatItem.Notice && notice.text.isNotBlank())

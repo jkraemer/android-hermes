@@ -6,13 +6,19 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import net.jkraemer.hermes.core.chat.RpcPeer
+import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
 import net.jkraemer.hermes.core.rpc.RpcFrame
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArrayList
 
 internal fun obj(json: String) = Json.parseToJsonElement(json) as JsonObject
+
+/** Model defaults for a chat whose tests never type `/model --global`; a request would fail to connect. */
+internal fun unusedModelDefaults() = ModelDefaults("http://hermes.test/".toHttpUrl(), OkHttpClient())
 
 /** A Hermes connection with scripted answers; events are pushed by the test. */
 internal class FakePeer : RpcPeer {

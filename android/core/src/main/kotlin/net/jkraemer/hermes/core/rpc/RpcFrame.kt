@@ -8,8 +8,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
-/** [reason] is the machine-readable cause Hermes sends in the error's `data`, such as `SESSION_NOT_OWNED`. */
-data class RpcError(val code: Int, val message: String, val reason: String? = null)
+/**
+ * [reason] is the machine-readable cause Hermes sends in the error's `data`, such as `SESSION_NOT_OWNED`; [data] is
+ * that object whole, as some refusals carry more (a revision conflict, the session's current fences).
+ */
+data class RpcError(val code: Int, val message: String, val reason: String? = null, val data: JsonObject? = null)
 
 class RpcException(val error: RpcError) : Exception(error.message)
 
@@ -61,10 +64,12 @@ fun parseFrame(line: String): RpcFrame? {
         method == null && id != null && !id.isString -> {
             val responseId = id.longOrNull ?: return null
             val error = (root["error"] as? JsonObject)?.let {
+                val data = it["data"] as? JsonObject
                 RpcError(
                     (it["code"] as? JsonPrimitive)?.intOrNull ?: return null,
                     it["message"].asString().orEmpty(),
-                    (it["data"] as? JsonObject)?.get("reason").asString(),
+                    data?.get("reason").asString(),
+                    data,
                 )
             }
             RpcFrame.Response(responseId, root["result"], error)

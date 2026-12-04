@@ -37,6 +37,7 @@ import net.jkraemer.hermes.core.commands.parseSlashCommand
 import net.jkraemer.hermes.core.commands.runCommand
 import net.jkraemer.hermes.core.commands.showModelSwitch
 import net.jkraemer.hermes.core.options.ModelCatalog
+import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.options.ModelRef
 import net.jkraemer.hermes.core.options.ModelSwitch
 import net.jkraemer.hermes.core.options.modelCatalog
@@ -61,10 +62,16 @@ sealed interface ChatEffect {
 }
 
 /**
- * A model switch waiting for the user's go-ahead: [message] says why, [retry] makes the switch with it. A switch
- * typed as `/model` is reported in the chat ([inChat]); one from the options sheet, in the sheet's messages.
+ * A model switch waiting for the user's go-ahead: [message] says why, [retry] makes the switch with the [confirm]
+ * token Hermes asked for. A switch typed as `/model` is reported in the chat ([inChat]); one from the options sheet,
+ * in the sheet's messages.
  */
-data class PendingModel(val message: String, val inChat: Boolean = true, val retry: suspend () -> ModelSwitch)
+data class PendingModel(
+    val message: String,
+    val confirm: String,
+    val inChat: Boolean = true,
+    val retry: suspend (confirm: String) -> ModelSwitch,
+)
 
 /**
  * One opened chat. [storedSessionId] null starts a new one. Opens the session once the
@@ -90,6 +97,7 @@ class ChatViewModel(
     val favorites: StateFlow<List<ModelRef>> = MutableStateFlow(emptyList()),
     /** Tells the server the session is an app chat, so its replies are pushed. */
     private val follow: suspend (String) -> Unit = {},
+    private val modelDefaults: ModelDefaults,
     private val clock: () -> Instant = Instant::now,
 ) : ViewModel() {
     // Everything this chat runs hangs off one job so close() can stop it all, the open in flight included.
@@ -289,7 +297,7 @@ class ChatViewModel(
         } else if (catalog.canonical(command.name) == null) {
             controller.send(text)
         } else {
-            handle(controller.runCommand(command, catalog))
+            handle(controller.runCommand(command, catalog, modelDefaults))
         }
     }
 
@@ -315,7 +323,7 @@ class ChatViewModel(
             CommandOutcome.NewChat -> _effect.value = ChatEffect.NewChat
             is CommandOutcome.Prefill -> _effect.value = ChatEffect.Prefill(outcome.text)
             is CommandOutcome.ConfirmModel ->
-                _pendingConfirmation.value = PendingModel(outcome.message) { controller.runModelCommand(outcome.args, confirmed = true) }
+                _pendingConfirmation.value = PendingModel(outcome.message, outcome.confirm) { controller.runModelCommand(outcome.args, modelDefaults, it) }
         }
     }
 
@@ -336,7 +344,7 @@ class ChatViewModel(
 
     fun switchModel(ref: ModelRef) = launchGuarded("Couldn't change the model") {
         _switchDeferred.value = false
-        reportSwitch(controller.switchModel(ref)) { controller.switchModel(ref, confirmed = true) }
+        reportSwitch(controller.switchModel(ref)) { controller.switchModel(ref, it) }
     }
 
     fun setReasoning(level: String) = launchGuarded("Couldn't change reasoning") { controller.setReasoning(level) }
@@ -345,8 +353,8 @@ class ChatViewModel(
 
     fun setYolo(on: Boolean) = launchGuarded("Couldn't change YOLO") { controller.setYolo(on) }
 
-    /** Tells the options sheet what became of a switch; a switch that needs the user's go-ahead waits for it, and [confirmed] makes it then. */
-    private fun reportSwitch(switch: ModelSwitch, confirmed: suspend () -> ModelSwitch) {
+    /** Tells the options sheet what became of a switch; a switch that needs the user's go-ahead waits for it, and [retry] makes it then. */
+    private fun reportSwitch(switch: ModelSwitch, retry: suspend (confirm: String) -> ModelSwitch) {
         when (switch) {
             is ModelSwitch.Applied -> switch.warning?.let { _message.value = it }
             is ModelSwitch.Deferred -> {
@@ -354,7 +362,7 @@ class ChatViewModel(
                 switch.warning?.let { _message.value = it }
             }
             is ModelSwitch.NeedsConfirmation ->
-                _pendingConfirmation.value = PendingModel(switch.message, inChat = false, confirmed)
+                _pendingConfirmation.value = PendingModel(switch.message, switch.confirm, inChat = false, retry)
         }
     }
 
@@ -366,7 +374,7 @@ class ChatViewModel(
     fun confirmModel() {
         val pending = _pendingConfirmation.getAndUpdate { null } ?: return
         launchGuarded(if (pending.inChat) "Couldn't switch the model" else "Couldn't change the model") {
-            val switch = pending.retry()
+            val switch = pending.retry(pending.confirm)
             if (pending.inChat) controller.showModelSwitch(switch) else reportSwitch(switch, pending.retry)
         }
     }

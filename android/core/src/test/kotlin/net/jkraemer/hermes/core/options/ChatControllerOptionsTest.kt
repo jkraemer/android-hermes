@@ -3,6 +3,9 @@ package net.jkraemer.hermes.core.options
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.FakePeer
 import net.jkraemer.hermes.core.chat.obj
@@ -10,6 +13,7 @@ import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -62,46 +66,121 @@ class ChatControllerOptionsTest {
         assertEquals(BASE, options(chat))
     }
 
-    @Test
-    fun switchModelIsSessionScoped() = test(configSet = """{"key":"model","value":"gpt-5","scope":"session"}""") { peer, chat ->
-        val switch = chat.switchModel(ModelRef("openrouter", "gpt-5"))
+    private fun FakePeer.mutations() = calls.filter { it.first == "session.mutate" }.map { it.second }
 
-        assertEquals(ModelSwitch.Applied(null, "gpt-5", "session"), switch)
+    /** A mutation's params without its `request_id`, which is fresh per call; asserts that it has one. */
+    private fun JsonObject.withoutRequestId(): JsonObject {
+        assertTrue("no request_id: $this", (this["request_id"] as? JsonPrimitive)?.content.orEmpty().isNotEmpty())
+        return JsonObject(this - "request_id")
+    }
+
+    private fun conflict(reason: String, revision: Long, generation: Long) = RpcException(
+        RpcError(4001, "stale", reason, obj("""{"reason":"$reason","revision":$revision,"execution_generation":$generation}""")),
+    )
+
+    @Test
+    fun pickIsASessionMutation() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":3,"execution_generation":2,"operation":"model","model":"m","provider":"p2"}""")
+
+        val switch = chat.switchModel(ModelRef(provider = "p2", model = "m"))
+
+        assertEquals(ModelSwitch.Applied(null, "m", "session"), switch)
         assertEquals(
-            listOf(obj("""{"key":"model","session_id":"live1","value":"gpt-5 --provider openrouter --session"}""")),
-            peer.configCalls(),
+            listOf(obj("""{"session_id":"live1","expected_revision":0,"expected_generation":0,"operation":"model","payload":{"model":"m","provider":"p2"}}""")),
+            peer.mutations().map { it.withoutRequestId() },
         )
-        assertEquals(BASE.copy(model = "gpt-5", provider = "openrouter"), options(chat))
+        assertTrue(peer.configCalls().isEmpty())
+        assertEquals(3L, chat.revision)
+        assertEquals(2L, chat.executionGeneration)
+        assertEquals(BASE.copy(model = "m", provider = "p2"), options(chat))
     }
 
     @Test
-    fun switchModelReportsTheWarning() = test(configSet = """{"value":"gpt-5","warning":"no pricing","scope":"session"}""") { _, chat ->
+    fun switchModelReportsTheWarning() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openrouter","warning":"no pricing"}""")
+
         assertEquals(ModelSwitch.Applied("no pricing", "gpt-5", "session"), chat.switchModel(ModelRef("openrouter", "gpt-5")))
     }
 
     @Test
-    fun confirmationRequiredAppliesNothing() = test(configSet = """{"confirm_required":true,"confirm_message":"costly","value":"gpt-5"}""") { peer, chat ->
-        val switch = chat.switchModel(ModelRef("openrouter", "gpt-5"))
+    fun conflictRetriesOnceWithTheFreshFences() = test { peer, chat ->
+        var attempts = 0
+        peer.on("session.mutate") {
+            if (++attempts == 1) throw conflict("revision_conflict", 4, 2)
+            obj("""{"revision":5,"execution_generation":2,"model":"m","provider":"p"}""")
+        }
 
-        assertEquals(ModelSwitch.NeedsConfirmation("costly"), switch)
-        assertEquals(BASE, options(chat))
+        assertEquals(ModelSwitch.Applied(null, "m", "session"), chat.switchModel(ModelRef(provider = "p", model = "m")))
 
-        chat.switchModel(ModelRef("openrouter", "gpt-5"), confirmed = true)
-        assertEquals(
-            listOf(
-                obj("""{"key":"model","session_id":"live1","value":"gpt-5 --provider openrouter --session"}"""),
-                obj("""{"key":"model","session_id":"live1","value":"gpt-5 --provider openrouter --session","confirm_expensive_model":true}"""),
-            ),
-            peer.configCalls(),
-        )
+        val (first, second) = peer.mutations()
+        assertEquals(listOf(0L, 0L), listOf(first.long("expected_revision"), first.long("expected_generation")))
+        assertEquals(listOf(4L, 2L), listOf(second.long("expected_revision"), second.long("expected_generation")))
+        assertNotEquals(first["request_id"], second["request_id"])
+        assertEquals(5L, chat.revision)
+
+        peer.on("session.mutate") { throw conflict("revision_conflict", 7, 3) }
+        try {
+            chat.switchModel(ModelRef(provider = "p", model = "n"))
+            fail("expected RpcException")
+        } catch (e: RpcException) {
+            assertEquals("revision_conflict", e.error.reason)
+        }
+        assertEquals(4, peer.mutations().size)
+        assertEquals("m", options(chat)?.model)
     }
 
     @Test
-    fun deferredSwitchIsReported() = test(configSet = """{"deferred":true,"value":"gpt-5"}""") { _, chat ->
-        val switch = chat.switchModel(ModelRef("openrouter", "gpt-5"))
+    fun staleGenerationRetriesToo() = test { peer, chat ->
+        var attempts = 0
+        peer.on("session.mutate") {
+            if (++attempts == 1) throw conflict("stale_generation", 0, 1)
+            obj("""{"revision":1,"execution_generation":1,"model":"m","provider":"p"}""")
+        }
 
-        assertEquals(ModelSwitch.Deferred(null, "gpt-5"), switch)
-        assertEquals("gpt-5", options(chat)?.model)
+        chat.switchModel(ModelRef(provider = "p", model = "m"))
+
+        assertEquals(1L, peer.mutations().last().long("expected_generation"))
+    }
+
+    @Test
+    fun otherRefusalsAreNotRetried() = test { peer, chat ->
+        peer.on("session.mutate") { throw RpcException(RpcError(4001, "bad", "invalid_params")) }
+
+        try {
+            chat.switchModel(ModelRef(provider = "p", model = "m"))
+            fail("expected RpcException")
+        } catch (e: RpcException) {
+            assertEquals("invalid_params", e.error.reason)
+        }
+        assertEquals(1, peer.mutations().size)
+    }
+
+    @Test
+    fun expensivePickAsksAndRetriesWithTheToken() = test { peer, chat ->
+        peer.on(
+            "session.mutate",
+            """{"session_id":"live1","operation":"model","status":"confirmation_required","confirm_required":true,"confirm":"tok",
+                "confirm_message":"costly","target_model":"m","target_provider":"p"}""",
+        )
+
+        val switch = chat.switchModel(ModelRef(provider = "p", model = "m"))
+
+        assertEquals(ModelSwitch.NeedsConfirmation("costly", confirm = "tok"), switch)
+        assertEquals(BASE, options(chat))
+
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"m","provider":"p"}""")
+        assertEquals(ModelSwitch.Applied(null, "m", "session"), chat.switchModel(ModelRef(provider = "p", model = "m"), confirm = "tok"))
+        assertEquals(obj("""{"model":"m","provider":"p","confirm":"tok"}"""), peer.mutations().last()["payload"])
+    }
+
+    @Test
+    fun busySessionDefersThePick() = test { peer, chat ->
+        peer.on("session.mutate", """{"session_id":"live1","operation":"model","status":"deferred","model":"m","revision":0,"execution_generation":0}""")
+
+        val switch = chat.switchModel(ModelRef(provider = "p", model = "m"))
+
+        assertEquals(ModelSwitch.Deferred(null, "m"), switch)
+        assertEquals("m", options(chat)?.model)
     }
 
     @Test
@@ -162,34 +241,58 @@ class ChatControllerOptionsTest {
     }
 
     @Test
-    fun typedModelGoesVerbatim() = test(configSet = """{"value":"gpt-5","scope":"global"}""") { peer, chat ->
-        val switch = chat.runModelCommand("gpt-5 --global")
+    fun typedModelSwitchesTheSessionOnly() = test { peer, chat ->
+        val defaults = RecordingModelDefaults()
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openai"}""")
 
-        assertEquals(ModelSwitch.Applied(null, "gpt-5", "global"), switch)
-        assertEquals(listOf(obj("""{"key":"model","session_id":"live1","value":"gpt-5 --global"}""")), peer.configCalls())
-        assertEquals("gpt-5", options(chat)?.model)
-        assertEquals("p", options(chat)?.provider)
-    }
-
-    @Test
-    fun typedModelTakesTheProviderArgument() = test(configSet = """{"value":"gpt-5","scope":"session"}""") { _, chat ->
-        chat.runModelCommand("gpt-5 --provider openai")
-
-        assertEquals(BASE.copy(model = "gpt-5", provider = "openai"), options(chat))
-    }
-
-    @Test
-    fun typedModelConfirmation() = test(configSet = """{"confirm_required":true,"confirm_message":"costly"}""") { peer, chat ->
-        assertEquals(ModelSwitch.NeedsConfirmation("costly"), chat.runModelCommand("gpt-5"))
-        chat.runModelCommand("gpt-5", confirmed = true)
+        assertEquals(ModelSwitch.Applied(null, "gpt-5", "session"), chat.runModelCommand("gpt-5 --provider openai --session", defaults.defaults))
+        assertEquals(ModelSwitch.Applied(null, "gpt-5", "session"), chat.runModelCommand("gpt-5", defaults.defaults))
 
         assertEquals(
-            listOf(
-                obj("""{"key":"model","session_id":"live1","value":"gpt-5"}"""),
-                obj("""{"key":"model","session_id":"live1","value":"gpt-5","confirm_expensive_model":true}"""),
-            ),
-            peer.configCalls(),
+            listOf(obj("""{"model":"gpt-5","provider":"openai"}"""), obj("""{"model":"gpt-5"}""")),
+            peer.mutations().map { it["payload"] },
         )
+        assertEquals(BASE.copy(model = "gpt-5", provider = "openai"), options(chat))
+        assertTrue(defaults.mains().isEmpty())
+    }
+
+    @Test
+    fun typedGlobalModelWithoutProviderSetsTheResolvedOne() = test { peer, chat ->
+        val defaults = RecordingModelDefaults()
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openai"}""")
+
+        assertEquals(ModelSwitch.Applied(null, "gpt-5", "global"), chat.runModelCommand("gpt-5 --global", defaults.defaults))
+
+        assertEquals(obj("""{"model":"gpt-5"}"""), peer.mutations().single()["payload"])
+        assertEquals(listOf(ModelRef(provider = "openai", model = "gpt-5")), defaults.mains())
+    }
+
+    @Test
+    fun typedModelConfirmation() = test { peer, chat ->
+        val defaults = RecordingModelDefaults()
+        peer.on("session.mutate", """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}""")
+
+        assertEquals(ModelSwitch.NeedsConfirmation("costly", confirm = "tok"), chat.runModelCommand("gpt-5 --global", defaults.defaults))
+        assertTrue(defaults.mains().isEmpty())
+
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openai"}""")
+        chat.runModelCommand("gpt-5 --global", defaults.defaults, confirm = "tok")
+
+        assertEquals(
+            listOf(obj("""{"model":"gpt-5"}"""), obj("""{"model":"gpt-5","confirm":"tok"}""")),
+            peer.mutations().map { it["payload"] },
+        )
+        assertEquals(listOf(ModelRef(provider = "openai", model = "gpt-5")), defaults.mains())
+    }
+
+    @Test
+    fun typedModelNeedsAModel() = test { peer, chat ->
+        try {
+            chat.runModelCommand("--provider openai --global", RecordingModelDefaults().defaults)
+            fail("expected IllegalArgumentException")
+        } catch (_: IllegalArgumentException) {
+        }
+        assertTrue(peer.mutations().isEmpty())
     }
 
     @Test
@@ -298,4 +401,6 @@ class ChatControllerOptionsTest {
 
         assertEquals(false, options(chat)?.yolo)
     }
+
+    private fun JsonObject.long(key: String) = (this[key] as? JsonPrimitive)?.longOrNull
 }

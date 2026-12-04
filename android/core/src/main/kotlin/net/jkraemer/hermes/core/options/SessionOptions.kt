@@ -64,8 +64,8 @@ sealed interface ModelSwitch {
     /** A turn is running; Hermes applies the switch when the next one starts. */
     data class Deferred(val warning: String?, val model: String) : ModelSwitch
 
-    /** Hermes applied nothing and asks the user to confirm first. */
-    data class NeedsConfirmation(val message: String) : ModelSwitch
+    /** Hermes applied nothing and asks the user to confirm first; [confirm] is the token that confirms this switch. */
+    data class NeedsConfirmation(val message: String, val confirm: String) : ModelSwitch
 }
 
 /** A typed option command's outcome; [global] when it changed Hermes' default as well as the session. */
@@ -73,15 +73,39 @@ data class OptionChange(val value: String, val global: Boolean)
 
 private const val MODEL_CALL_TIMEOUT_MS = 60_000L
 private const val GLOBAL_FLAG = "--global"
+private const val SESSION_FLAG = "--session"
 private const val PROVIDER_FLAG = "--provider"
+private const val SESSION_SCOPE = "session"
+private const val GLOBAL_SCOPE = "global"
 
-/** Switches the session's model only; the global default is left alone. */
-suspend fun ChatController.switchModel(ref: ModelRef, confirmed: Boolean = false): ModelSwitch =
-    setModel("${ref.model} $PROVIDER_FLAG ${ref.provider} --session", confirmed)
+/**
+ * Switches the session's model only; the global default is left alone. [confirm] is the token of a
+ * [ModelSwitch.NeedsConfirmation] for the same model that the user accepted.
+ */
+suspend fun ChatController.switchModel(ref: ModelRef, confirm: String? = null): ModelSwitch =
+    modelSwitch(mutateModel(ref.model, ref.provider, confirm), ref.provider, SESSION_SCOPE)
 
-/** Typed `/model <args>`: [args] go to Hermes verbatim, so its own flags (`--global`, `--session`) decide the scope. */
-suspend fun ChatController.runModelCommand(args: String, confirmed: Boolean = false): ModelSwitch =
-    setModel(args, confirmed)
+/**
+ * Typed `/model <args>`, with [args] `<model> [--provider <p>] [--global|--session]`. The session switches in every
+ * case; `--global` also makes the model Hermes' default through [defaults], with the provider Hermes resolved for
+ * the session when none was typed. [confirm] is as for [switchModel].
+ */
+suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults, confirm: String? = null): ModelSwitch {
+    val words = args.trim().split(WHITESPACE).filter { it.isNotEmpty() }
+    val providerAt = words.indexOf(PROVIDER_FLAG)
+    val provider = if (providerAt >= 0) words.getOrNull(providerAt + 1) else null
+    val global = GLOBAL_FLAG in words
+    val model = words.filterIndexed { i, word ->
+        word != GLOBAL_FLAG && word != SESSION_FLAG && (providerAt < 0 || i !in providerAt..providerAt + 1)
+    }.joinToString(" ")
+    require(model.isNotEmpty()) { "Usage: /model <model> [--provider <provider>] [--global]" }
+    val result = mutateModel(model, provider, confirm)
+    val switch = modelSwitch(result, provider, if (global) GLOBAL_SCOPE else SESSION_SCOPE)
+    if (global && switch !is ModelSwitch.NeedsConfirmation) {
+        defaults.setMain(ModelRef(provider = provider ?: result.text("provider").orEmpty(), model = result.text("model") ?: model))
+    }
+    return switch
+}
 
 suspend fun ChatController.setReasoning(level: String) {
     require(level in REASONING_LEVELS) { "Not a reasoning level: $level" }
@@ -142,24 +166,30 @@ private fun optionsPatchFor(key: String, reported: String) = when (key) {
     else -> OptionsPatch()
 }
 
-private suspend fun ChatController.setModel(value: String, confirmed: Boolean): ModelSwitch {
-    val result = configSet(
+private suspend fun ChatController.mutateModel(model: String, provider: String?, confirm: String?): JsonObject =
+    mutate(
+        "model",
         buildJsonObject {
-            put("key", "model")
-            put("session_id", liveSessionId())
-            put("value", value)
-            if (confirmed) put("confirm_expensive_model", true)
+            put("model", model)
+            provider?.let { put("provider", it) }
+            confirm?.let { put("confirm", it) }
         },
         MODEL_CALL_TIMEOUT_MS,
     )
-    if (result.flag("confirm_required")) return ModelSwitch.NeedsConfirmation(result.text("confirm_message").orEmpty())
-    val model = result.text("value").orEmpty()
+
+/**
+ * What a model mutation's [result] means; an accepted switch patches the options from it, so the chat shows the
+ * model even before Hermes sends the session's info. [scope] is where the switch was asked to apply.
+ */
+private fun ChatController.modelSwitch(result: JsonObject, provider: String?, scope: String): ModelSwitch {
+    val status = result.text("status")
+    if (status == "confirmation_required") {
+        return ModelSwitch.NeedsConfirmation(result.text("confirm_message").orEmpty(), result.text("confirm").orEmpty())
+    }
+    val model = result.text("model").orEmpty()
     val warning = result.text("warning")?.takeIf { it.isNotBlank() }
-    val words = value.split(WHITESPACE)
-    val provider = words.indexOf(PROVIDER_FLAG).takeIf { it >= 0 }?.let { words.getOrNull(it + 1) }
-    applyOptions(OptionsPatch(model = model, provider = provider))
-    return if (result.flag("deferred")) ModelSwitch.Deferred(warning, model)
-    else ModelSwitch.Applied(warning, model, result.text("scope").orEmpty())
+    applyOptions(OptionsPatch(model = model, provider = result.text("provider") ?: provider))
+    return if (status == "deferred") ModelSwitch.Deferred(warning, model) else ModelSwitch.Applied(warning, model, scope)
 }
 
 private fun ChatController.sessionParams(key: String, value: String) = buildJsonObject {

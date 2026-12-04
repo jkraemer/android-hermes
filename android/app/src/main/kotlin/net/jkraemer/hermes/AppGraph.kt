@@ -22,6 +22,7 @@ import net.jkraemer.hermes.core.auth.NotLoggedInException
 import net.jkraemer.hermes.core.auth.PersistentCookieJar
 import net.jkraemer.hermes.core.cron.CronApi
 import net.jkraemer.hermes.core.cron.FinalReplies
+import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.push.PushApi
 import net.jkraemer.hermes.core.rpc.RpcConnection
 import net.jkraemer.hermes.core.sessions.SessionSummary
@@ -116,6 +117,7 @@ class AppGraph(private val context: Context) {
         val cron: CronApi,
         val finalReplies: FinalReplies,
         val push: PushApi,
+        val modelDefaults: ModelDefaults,
     )
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -186,6 +188,9 @@ class AppGraph(private val context: Context) {
 
     val pushApi: PushApi get() = requireServices().push
 
+    /** Hermes' default model, which typed `/model … --global` sets. */
+    val modelDefaults: ModelDefaults get() = requireServices().modelDefaults
+
     /** The UnifiedPush registration; it sends the endpoint to the plugin of the current server. */
     val pushRegistration = PushRegistration(
         { pushApi }, UnifiedPushDistributor, { context.getSystemService(NotificationManager::class.java).areNotificationsEnabled() }, scope,
@@ -213,7 +218,7 @@ class AppGraph(private val context: Context) {
         val sessions = SessionsApi(url, client)
         return Services(
             auth, sessions, RpcConnection(client, url, auth::mintWsTicket, scope, log = log), CronApi(url, client), FinalReplies(sessions::finalReply),
-            PushApi(url, client),
+            PushApi(url, client), ModelDefaults(url, client),
         )
     }
 

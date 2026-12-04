@@ -9,6 +9,7 @@ import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.ChatInput
 import net.jkraemer.hermes.core.chat.ChatItem
+import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.options.ModelSwitch
 import net.jkraemer.hermes.core.options.runModelCommand
 import net.jkraemer.hermes.core.options.runOptionCommand
@@ -23,8 +24,8 @@ sealed interface CommandOutcome {
     /** Put [text] into the composer. */
     data class Prefill(val text: String) : CommandOutcome
 
-    /** Switching to the model of `/model [args]` needs the user's go-ahead first; [message] says why. */
-    data class ConfirmModel(val args: String, val message: String) : CommandOutcome
+    /** Switching to the model of `/model [args]` needs the user's go-ahead first; [message] says why, [confirm] is the token that gives it. */
+    data class ConfirmModel(val args: String, val message: String, val confirm: String) : CommandOutcome
 }
 
 private const val EXEC_TIMEOUT_MS = 60_000L
@@ -35,10 +36,11 @@ private const val SKILL_DISPLAY_KIND = "skill_invocation"
 /**
  * Runs [command]: `/title`, `/new`, `/stop` and the option commands locally, the rest through Hermes'
  * `slash.exec`, with `command.dispatch` for what it answers is a skill. A failure becomes an error item.
+ * [defaults] is where `/model … --global` sets Hermes' default model.
  */
-suspend fun ChatController.runCommand(command: SlashCommand, catalog: CommandCatalog): CommandOutcome =
+suspend fun ChatController.runCommand(command: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults): CommandOutcome =
     try {
-        execute(command, command, catalog, hops = 0)
+        execute(command, command, catalog, defaults, hops = 0)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -46,16 +48,16 @@ suspend fun ChatController.runCommand(command: SlashCommand, catalog: CommandCat
         CommandOutcome.Done
     }
 
-private suspend fun ChatController.execute(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, hops: Int): CommandOutcome {
+private suspend fun ChatController.execute(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults, hops: Int): CommandOutcome {
     val name = catalog.canonical(command.name) ?: command.name
     return when {
         name == "/title" -> setTitle(command.arg)
         name == "/new" -> CommandOutcome.NewChat
         name == "/stop" -> CommandOutcome.Done.also { interrupt() }
         name in OPTIONS_COMMANDS && command.arg.isEmpty() -> CommandOutcome.OpenOptions
-        name == "/model" -> runModel(command.arg)
+        name == "/model" -> runModel(command.arg, defaults)
         name in OPTIONS_COMMANDS -> CommandOutcome.Done.also { runOption(name.removePrefix("/"), command.arg) }
-        else -> exec(SlashCommand(name, command.arg), typed, catalog, hops)
+        else -> exec(SlashCommand(name, command.arg), typed, catalog, defaults, hops)
     }
 }
 
@@ -68,9 +70,9 @@ private suspend fun ChatController.setTitle(title: String): CommandOutcome {
     return CommandOutcome.Done
 }
 
-private suspend fun ChatController.runModel(args: String): CommandOutcome {
-    val switch = runModelCommand(args)
-    if (switch is ModelSwitch.NeedsConfirmation) return CommandOutcome.ConfirmModel(args, switch.message)
+private suspend fun ChatController.runModel(args: String, defaults: ModelDefaults): CommandOutcome {
+    val switch = runModelCommand(args, defaults)
+    if (switch is ModelSwitch.NeedsConfirmation) return CommandOutcome.ConfirmModel(args, switch.message, switch.confirm)
     showModelSwitch(switch)
     return CommandOutcome.Done
 }
@@ -97,7 +99,7 @@ private suspend fun ChatController.runOption(key: String, arg: String) {
 }
 
 /** [typed] is the command the user ran, which names an alias loop. */
-private suspend fun ChatController.exec(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, hops: Int): CommandOutcome {
+private suspend fun ChatController.exec(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults, hops: Int): CommandOutcome {
     val bareName = command.name.removePrefix("/")
     val result = try {
         call("slash.exec", buildJsonObject {
@@ -112,17 +114,17 @@ private suspend fun ChatController.exec(command: SlashCommand, typed: SlashComma
             put("arg", command.arg)
         })
     }
-    return directive(result, command, typed, catalog, hops)
+    return directive(result, command, typed, catalog, defaults, hops)
 }
 
 /** Does what a `slash.exec` or `command.dispatch` [result] asks: show its output, send its message, follow its alias. */
-private suspend fun ChatController.directive(result: JsonObject, command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, hops: Int): CommandOutcome {
+private suspend fun ChatController.directive(result: JsonObject, command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults, hops: Int): CommandOutcome {
     val message = result.text("message")
     when (result.text("type")) {
         "alias" -> {
             val target = result.text("target") ?: return CommandOutcome.Done
             if (hops >= MAX_ALIAS_HOPS) show(ChatItem.Notice("Command alias loop: ${typed.name}"))
-            else return execute(SlashCommand("/${target.removePrefix("/")}", command.arg), typed, catalog, hops + 1)
+            else return execute(SlashCommand("/${target.removePrefix("/")}", command.arg), typed, catalog, defaults, hops + 1)
         }
         "send" -> {
             result.text("notice")?.let { show(ChatItem.Notice(it)) }

@@ -49,6 +49,9 @@ class AnswerRefusedException(promptId: String) : Exception("Prompt $promptId is 
  */
 private const val APP_SURFACE = "tui"
 
+/** The reasons Hermes refuses a mutation fenced by an out-of-date revision or generation; the refusal carries the current ones. */
+private val STALE_FENCES = setOf("revision_conflict", "stale_generation")
+
 /**
  * One chat session: loads or creates it, keeps [state] up to date from the connection's events,
  * and sends prompts and answers. It subscribes on construction because the connection does not
@@ -212,9 +215,49 @@ class ChatController(
     }
 
     /** A `config.set` call; the result is Hermes' key/value answer. */
-    internal suspend fun configSet(params: JsonObject, timeoutMs: Long = 30_000): JsonObject {
+    internal suspend fun configSet(params: JsonObject): JsonObject {
         awaitReattached()
-        return peer.call("config.set", params, timeoutMs).jsonObject
+        return peer.call("config.set", params).jsonObject
+    }
+
+    /**
+     * A `session.mutate` of [operation] with [payload], fenced by the session's [revision] and [executionGeneration];
+     * the fences in the result become the session's. A refusal for stale fences means another client changed the
+     * session meanwhile: it carries the current fences, and the mutation is tried once more on them. A second
+     * refusal is thrown.
+     */
+    internal suspend fun mutate(operation: String, payload: JsonObject, timeoutMs: Long = 30_000): JsonObject {
+        val result = try {
+            mutateOnce(operation, payload, timeoutMs)
+        } catch (e: RpcException) {
+            val current = e.error.data
+            if (e.error.reason !in STALE_FENCES || current == null || !adoptFences(current)) throw e
+            mutateOnce(operation, payload, timeoutMs)
+        }
+        adoptFences(result)
+        return result
+    }
+
+    /** The request id is fresh per attempt: Hermes takes a repeated one for a retry of the same request. */
+    private suspend fun mutateOnce(operation: String, payload: JsonObject, timeoutMs: Long): JsonObject =
+        call("session.mutate", buildJsonObject {
+            put("session_id", requireLiveSession())
+            put("request_id", UUID.randomUUID().toString())
+            put("expected_revision", revision)
+            put("expected_generation", executionGeneration)
+            put("operation", operation)
+            put("payload", payload)
+        }, timeoutMs)
+
+    /** Takes the fences [source] tells, if it tells both; a result that committed nothing tells none. */
+    private fun adoptFences(source: JsonObject): Boolean {
+        val newRevision = source.long("revision") ?: return false
+        val newGeneration = source.long("execution_generation") ?: return false
+        synchronized(lock) {
+            revision = newRevision
+            executionGeneration = newGeneration
+        }
+        return true
     }
 
     /**

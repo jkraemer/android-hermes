@@ -9,6 +9,8 @@ import net.jkraemer.hermes.core.commands.CommandOutcome
 import net.jkraemer.hermes.core.commands.commandCatalogFrom
 import net.jkraemer.hermes.core.commands.parseSlashCommand
 import net.jkraemer.hermes.core.commands.runCommand
+import net.jkraemer.hermes.core.options.ModelRef
+import net.jkraemer.hermes.core.options.RecordingModelDefaults
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
 import org.junit.Assert.assertEquals
@@ -48,7 +50,9 @@ class ChatControllerCommandsTest {
         block(peer, chat)
     }
 
-    private suspend fun ChatController.run(text: String) = runCommand(parseSlashCommand(text)!!, CATALOG)
+    private val defaults = RecordingModelDefaults()
+
+    private suspend fun ChatController.run(text: String) = runCommand(parseSlashCommand(text)!!, CATALOG, defaults.defaults)
 
     private fun FakePeer.methods() = calls.map { it.first }.filter { it != "session.create" }
 
@@ -89,21 +93,35 @@ class ChatControllerCommandsTest {
 
     @Test
     fun typedModelRuns() = test { peer, chat ->
-        peer.on("config.set", """{"key":"model","value":"gpt-5","scope":"global"}""")
-        assertEquals(CommandOutcome.Done, chat.run("/model gpt-5 --global"))
-        assertEquals("gpt-5 --global", peer.calls.last().second["value"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
-        assertEquals(listOf(ChatItem.Notice("Model: gpt-5 (global)")), chat.items())
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openai"}""")
+        assertEquals(CommandOutcome.Done, chat.run("/model gpt-5"))
+        assertEquals(obj("""{"model":"gpt-5"}"""), peer.calls.last().second["payload"])
+        assertEquals(listOf(ChatItem.Notice("Model: gpt-5 (session)")), chat.items())
 
-        peer.on("config.set", """{"key":"model","value":"gpt-5","deferred":true}""")
+        peer.on("session.mutate", """{"status":"deferred","model":"gpt-5","revision":1,"execution_generation":0}""")
         chat.run("/model gpt-5")
         assertEquals(ChatItem.Notice("Model: gpt-5 from the next message"), chat.items().last())
+        assertTrue(defaults.mains().isEmpty())
+    }
+
+    @Test
+    fun typedGlobalModelSetsTheDefaultToo() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"operation":"model","model":"m","provider":"p"}""")
+
+        assertEquals(CommandOutcome.Done, chat.run("/model m --provider p --global"))
+
+        assertEquals(listOf("session.mutate"), peer.methods())
+        assertEquals(obj("""{"model":"m","provider":"p"}"""), peer.calls.last().second["payload"])
+        assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
+        assertEquals(listOf(ChatItem.Notice("Model: m (global)")), chat.items())
     }
 
     @Test
     fun costlyModelAsksForConfirmation() = test { peer, chat ->
-        peer.on("config.set", """{"key":"model","confirm_required":true,"confirm_message":"costly"}""")
-        assertEquals(CommandOutcome.ConfirmModel("gpt-5 --global", "costly"), chat.run("/model gpt-5 --global"))
+        peer.on("session.mutate", """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}""")
+        assertEquals(CommandOutcome.ConfirmModel("gpt-5 --global", "costly", "tok"), chat.run("/model gpt-5 --global"))
         assertTrue(chat.items().isEmpty())
+        assertTrue(defaults.mains().isEmpty())
     }
 
     @Test

@@ -57,7 +57,7 @@ class ChatViewModelTest {
     private fun viewModel(id: String? = "stored1", pendingMessage: String? = null) =
         ChatViewModel(
             peer, id, null, needsAnswer, seenStore, pendingMessage = pendingMessage, pushed = pushed, visibleSession = visibleSession,
-            follow = { sessionId -> followFailure?.let { throw it }; followed += sessionId },
+            follow = { sessionId -> followFailure?.let { throw it }; followed += sessionId }, modelDefaults = unusedModelDefaults(),
         ) { NOW }
 
     private fun submitted() = peer.calls.filter { it.first == "prompt.submit" }.map { (it.second["text"] as kotlinx.serialization.json.JsonPrimitive).content }
@@ -467,12 +467,32 @@ class ChatViewModelTest {
         val error = chat.message.value
 
         peer.refusing = emptySet()
-        peer.results["config.set"] = """{"value":"${flash.model}","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${flash.model}","provider":"openrouter"}"""
         chat.switchModel(flash)
-        settleUntil { peer.calls.count { it.first == "config.set" } == 2 }
+        settleUntil { peer.calls.any { it.first == "session.mutate" } }
         settle()
 
         assertEquals(error, chat.message.value)
+    }
+
+    @Test
+    fun aConfirmedPickIsSentWithTheConfirmToken() {
+        val chat = viewModel()
+        settleUntil { chat.chat.value.liveSessionId != null }
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}"""
+        chat.switchModel(flash)
+        settleUntil { chat.pendingConfirmation.value != null }
+        assertEquals("costly", chat.pendingConfirmation.value?.message)
+
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${flash.model}","provider":"openrouter"}"""
+        chat.confirmModel()
+        settleUntil { peer.calls.count { it.first == "session.mutate" } == 2 }
+
+        assertEquals(
+            obj("""{"model":"${flash.model}","provider":"openrouter","confirm":"tok"}"""),
+            peer.calls.last { it.first == "session.mutate" }.second["payload"],
+        )
+        assertNull(chat.pendingConfirmation.value)
     }
 
     @Test
@@ -495,7 +515,7 @@ class ChatViewModelTest {
     @Test
     fun aDeferredSwitchIsNoLongerNotedOnceTheNextTurnStarts() {
         peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
-        peer.results["config.set"] = """{"value":"${flash.model}","deferred":true}"""
+        peer.results["session.mutate"] = """{"status":"deferred","model":"${flash.model}","revision":0,"execution_generation":0}"""
         val chat = viewModel()
         settleUntil { chat.chat.value.running }
         chat.switchModel(flash)

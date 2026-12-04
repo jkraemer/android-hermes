@@ -79,7 +79,7 @@ class ChatScreenTest {
     ) {
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         seenStore = SeenStore(prefs)
-        viewModel = ChatViewModel(peer, storedSessionId, title, needsAnswer, seenStore) { NOW }
+        viewModel = ChatViewModel(peer, storedSessionId, title, needsAnswer, seenStore, modelDefaults = unusedModelDefaults()) { NOW }
         val setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = restoration?.let { it::setContent } ?: compose::setContent
         setContent {
             focusManager = LocalFocusManager.current
@@ -677,36 +677,35 @@ class ChatScreenTest {
 
     @Test
     fun typedModelConfirmation() {
-        peer.results["config.set"] = """{"confirm_required":true,"confirm_message":"costly"}"""
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}"""
         sendCommand("/model gpt-5")
 
         waitForText("costly")
         compose.onNodeWithText("Switch").assertIsDisplayed()
         compose.onNodeWithText("Cancel").assertIsDisplayed()
 
-        peer.results["config.set"] = """{"value":"gpt-5","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openai"}"""
         compose.onNodeWithText("Switch").performClick()
         compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()
-            peer.calls.count { it.first == "config.set" } == 2
+            peer.calls.count { it.first == "session.mutate" } == 2
         }
-        val confirmed = peer.calls.last { it.first == "config.set" }.second
-        assertEquals("gpt-5", (confirmed["value"] as kotlinx.serialization.json.JsonPrimitive).content)
-        assertEquals("true", confirmed["confirm_expensive_model"].toString())
+        val confirmed = peer.calls.last { it.first == "session.mutate" }.second
+        assertEquals(obj("""{"model":"gpt-5","confirm":"tok"}"""), confirmed["payload"])
         waitForText("Model: gpt-5 (session)")
         compose.onNodeWithText("costly").assertDoesNotExist()
     }
 
     @Test
     fun cancellingTheModelConfirmationSwitchesNothing() {
-        peer.results["config.set"] = """{"confirm_required":true,"confirm_message":"costly"}"""
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}"""
         sendCommand("/model gpt-5")
         waitForText("costly")
 
         compose.onNodeWithText("Cancel").performClick()
 
         compose.onNodeWithText("costly").assertDoesNotExist()
-        assertEquals(1, peer.calls.count { it.first == "config.set" })
+        assertEquals(1, peer.calls.count { it.first == "session.mutate" })
     }
 
     @Test

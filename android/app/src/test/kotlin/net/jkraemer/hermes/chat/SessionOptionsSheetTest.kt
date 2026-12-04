@@ -81,7 +81,7 @@ class SessionOptionsSheetTest {
         peer.results["model.options"] = MODEL_OPTIONS
         peer.results["config.set"] = """{"value":"high"}"""
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-sheet-test", Context.MODE_PRIVATE)
-        viewModel = ChatViewModel(peer, "stored1", "Chat", MutableStateFlow(emptySet()), SeenStore(prefs), favorites = favorites) { NOW }
+        viewModel = ChatViewModel(peer, "stored1", "Chat", MutableStateFlow(emptySet()), SeenStore(prefs), favorites = favorites, modelDefaults = unusedModelDefaults()) { NOW }
         compose.setContent {
             MaterialTheme {
                 ChatScreen(
@@ -118,6 +118,8 @@ class SessionOptionsSheetTest {
     }
 
     private fun configSets() = peer.calls.filter { it.first == "config.set" }.map { it.second }
+
+    private fun mutations() = peer.calls.filter { it.first == "session.mutate" }.map { it.second }
 
     private fun String.param(params: kotlinx.serialization.json.JsonObject) = (params[this] as? JsonPrimitive)?.content
 
@@ -172,16 +174,16 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"value":"${SONNET.model}","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${SONNET.model}","provider":"openrouter"}"""
 
         compose.onNodeWithText(SONNET.model).performClick()
         waitUntil { compose.onAllNodesWithText(SONNET.model).fetchSemanticsNodes().isNotEmpty() && viewModel.chat.value.options?.model == SONNET.model }
 
-        val set = configSets().single()
-        assertEquals("model", "key".param(set))
-        assertEquals("live1", "session_id".param(set))
-        assertEquals("${SONNET.model} --provider openrouter --session", "value".param(set))
-        assertTrue("scope" !in set)
+        val mutation = mutations().single()
+        assertEquals("model", "operation".param(mutation))
+        assertEquals("live1", "session_id".param(mutation))
+        assertEquals(obj("""{"model":"${SONNET.model}","provider":"openrouter"}"""), mutation["payload"])
+        assertTrue(configSets().isEmpty())
         compose.onNode(hasText(SONNET.model) and isSelected()).assertIsDisplayed()
         compose.onNodeWithText("claude-sonnet-5 · high").assertExists()
     }
@@ -203,19 +205,17 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"confirm_required":true,"confirm_message":"costly"}"""
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}"""
 
         compose.onNodeWithText(SONNET.model).performClick()
         waitForText("costly")
-        assertEquals(1, configSets().size)
+        assertEquals(1, mutations().size)
 
-        peer.results["config.set"] = """{"value":"${SONNET.model}","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${SONNET.model}","provider":"openrouter"}"""
         compose.onNodeWithText("Switch").performClick()
-        waitUntil { configSets().size == 2 }
+        waitUntil { mutations().size == 2 }
 
-        val resent = configSets().last()
-        assertEquals("${SONNET.model} --provider openrouter --session", "value".param(resent))
-        assertEquals("true", "confirm_expensive_model".param(resent))
+        assertEquals(obj("""{"model":"${SONNET.model}","provider":"openrouter","confirm":"tok"}"""), mutations().last()["payload"])
         assertTrue(viewModel.chat.value.items.isEmpty())
     }
 
@@ -224,7 +224,7 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"value":"${SONNET.model}","deferred":true}"""
+        peer.results["session.mutate"] = """{"status":"deferred","model":"${SONNET.model}","revision":0,"execution_generation":0}"""
 
         compose.onNodeWithText(SONNET.model).performClick()
 
@@ -393,7 +393,7 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.refusing = setOf("config.set")
+        peer.refusing = setOf("config.set", "session.mutate")
 
         compose.onNodeWithText(SONNET.model).performClick()
         waitForText("Couldn't change the model: session not found")
@@ -413,11 +413,11 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"confirm_required":true,"confirm_message":"costly"}"""
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok","confirm_message":"costly"}"""
         compose.onNodeWithText(SONNET.model).performClick()
         waitForText("costly")
 
-        peer.refusing = setOf("config.set")
+        peer.refusing = setOf("session.mutate")
         compose.onNodeWithText("Switch").performClick()
 
         waitForText("Couldn't change the model: session not found")
@@ -428,7 +428,7 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"value":"${SONNET.model}","warning":"big context","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${SONNET.model}","provider":"openrouter","warning":"big context"}"""
 
         compose.onNodeWithText(SONNET.model).performClick()
 
@@ -446,13 +446,13 @@ class SessionOptionsSheetTest {
         show()
         openSheet()
         waitForText(SONNET.model)
-        peer.refusing = setOf("config.set")
+        peer.refusing = setOf("session.mutate")
 
         compose.onNodeWithText(SONNET.model).performClick()
         waitForTextInSheet("Couldn't change the model: session not found")
 
         peer.refusing = emptySet()
-        peer.results["config.set"] = """{"value":"${SONNET.model}","warning":"big context","scope":"session"}"""
+        peer.results["session.mutate"] = """{"revision":1,"execution_generation":0,"model":"${SONNET.model}","provider":"openrouter","warning":"big context"}"""
         compose.onNodeWithText(SONNET.model).performClick()
         waitForTextInSheet("big context")
     }
@@ -503,7 +503,7 @@ class SessionOptionsSheetTest {
         show(running = true)
         openSheet()
         waitForText(SONNET.model)
-        peer.results["config.set"] = """{"value":"${SONNET.model}","deferred":true}"""
+        peer.results["session.mutate"] = """{"status":"deferred","model":"${SONNET.model}","revision":0,"execution_generation":0}"""
         compose.onNodeWithText(SONNET.model).performClick()
         waitForText("Applies from the next message")
 

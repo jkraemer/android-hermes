@@ -147,13 +147,13 @@ class OptionsE2eTest {
         val chat = app.newChat().also { it.startNew() }
         val provider = models.default.provider
         try {
-            val switch = chat.runModelCommand("${models.other} --provider $provider --global")
+            val switch = chat.runModelCommand("${models.other} --provider $provider --global", app.modelDefaults)
 
             assertTrue("not applied: $switch", switch is ModelSwitch.Applied)
             assertEquals("global", (switch as ModelSwitch.Applied).scope)
             assertTrue("config.yaml default not changed", defaultModelInConfig() == models.other)
         } finally {
-            chat.runModelCommand("${models.default.model} --provider $provider --global")
+            chat.runModelCommand("${models.default.model} --provider $provider --global", app.modelDefaults)
             assertEquals("default model not restored", models.default.model, defaultModelInConfig())
         }
     }
