@@ -113,7 +113,9 @@ class SessionsApi(private val baseUrl: HttpUrl, private val client: OkHttpClient
                 .addQueryParameter("exclude_sources", excludedSources)
                 .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
                 .build()
-            json.decodeFromString<SearchResponse>(get(url)).results.map { it.toHit() }
+            // Hermes writes the session row at session.create and /api/sessions/search has no min_messages,
+            // so launch stubs are dropped here, as the list does through min_messages.
+            json.decodeFromString<SearchResponse>(get(url)).results.filter { it.messageCount > 0 }.map { it.toHit() }
         }
     }
 

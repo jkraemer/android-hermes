@@ -114,7 +114,7 @@ class SessionsApiTest {
 
     @Test
     fun searchSendsQueryAndExclusions() = runBlocking {
-        server.enqueue(MockResponse().setBody("""{"results":[{"id":"s1","title":"Hit","source":"api_server","started_at":1700000000.0,"last_active":null}]}"""))
+        server.enqueue(MockResponse().setBody("""{"results":[{"id":"s1","title":"Hit","source":"api_server","started_at":1700000000.0,"last_active":null,"message_count":1}]}"""))
 
         val results = api.search("hello world", limit = 5)
 
@@ -127,9 +127,21 @@ class SessionsApiTest {
     }
 
     @Test
+    fun searchLeavesOutSessionsWithoutMessages() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"results":[
+            {"id":"stub","source":"tui","started_at":1.0,"message_count":0},
+            {"id":"real","source":"tui","started_at":1.0,"message_count":2}
+        ]}"""))
+
+        val hits = api.search("s")
+
+        assertEquals(listOf("real"), hits.map { it.session.id })
+    }
+
+    @Test
     fun searchHitCarriesTheContentSnippetWithItsMatchMarked() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"results":[
-            {"id":"s1","snippet":"...the >>>sourdough<<<\n  starter needs\nfeeding","role":"user","source":"api_server","started_at":1.0}
+            {"id":"s1","snippet":"...the >>>sourdough<<<\n  starter needs\nfeeding","role":"user","source":"api_server","started_at":1.0,"message_count":1}
         ]}"""))
 
         val hit = api.search("sourdough").single()
@@ -140,8 +152,8 @@ class SessionsApiTest {
     @Test
     fun searchHitFromAnIdOrTitleMatchHasAPlainSnippet() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"results":[
-            {"id":"s1","snippet":"Session ID: s1","source":"tui","started_at":1.0},
-            {"id":"s2","source":"tui","started_at":1.0}
+            {"id":"s1","snippet":"Session ID: s1","source":"tui","started_at":1.0,"message_count":1},
+            {"id":"s2","source":"tui","started_at":1.0,"message_count":1}
         ]}"""))
 
         val hits = api.search("s1")
