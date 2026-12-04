@@ -121,13 +121,13 @@ class CronE2eTest {
             "Use the terminal tool to run `echo 1`. Then, one call at a time, run echo with the number the previous " +
                 "command printed plus one, until you have run `echo 6`. After that, answer with exactly the word: done-ok",
         )
-        chat.awaitState { it.hasFinishedReplyContaining("done-ok") && !it.running } ?: failMisstep(chat)
+        chat.awaitState { it.hasFinishedReplyContaining("done-ok") && !it.running } ?: failMisstep(chat, "reply 'done-ok'")
 
         // The answer alone fills the latest page of the session, so the report can only be found from the start.
         val latest = Json.parseToJsonElement(app.rest("GET", "api/sessions/${run.sessionId}/messages?order=latest&limit=10&inline_images=false"))
             .jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
         if (latest.size < 10 || latest.any { it["role"]?.jsonPrimitive?.content == "user" && (it["display_kind"] ?: JsonNull) == JsonNull }) {
-            failMisstep(chat)
+            failMisstep(chat, "reply 'done-ok'")
         }
         val reply = app.sessions.finalReply(run.sessionId)
         assertTrue("the run's report is not its final reply: $reply", reply?.contains("cron-ok") == true)

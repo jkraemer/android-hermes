@@ -29,7 +29,7 @@ suspend fun E2eClient.createCronJob(name: String, prompt: String, schedule: Stri
         put("name", name)
         put("schedule", schedule)
         put("prompt", prompt)
-        put("deliver", "local")
+        put("deliver", "inbox")
     }.toString()
     return Json.parseToJsonElement(rest("POST", "api/cron/jobs", body)).jsonObject.getValue("id").jsonPrimitive.content
 }

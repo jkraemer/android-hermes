@@ -5,9 +5,6 @@
 #   hermes-e2e.sh down  stop the containers
 #   hermes-e2e.sh env   print the env file path
 # Model credentials come from E2E_PROVIDER, E2E_MODEL and E2E_API_KEY.
-# HERMES_E2E_BACKEND picks what serves the app: "dashboard" (default) runs the standalone
-# `hermes dashboard` beside the gateway; "gateway" serves the gateway's own Webapp listener,
-# as `hermes gateway migrate --backends` sets up. Switching takes a `down` first.
 set -euo pipefail
 
 E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,7 +14,6 @@ HOME_DIR="$STATE/home"
 ENV_FILE="$STATE/env"
 REPO_URL="https://github.com/NousResearch/hermes-agent"
 PORT=19119
-BACKEND="${HERMES_E2E_BACKEND:-dashboard}"
 USERNAME=e2e
 CONTAINER=hermes-e2e
 # A local ntfy that the hermes-app plugin pushes to: Hermes reaches it by name on a shared
@@ -63,13 +59,6 @@ build_image() {
 
 write_config() {
   mkdir -p "$HOME_DIR"
-  local public_url="" webapp=""
-  case "$BACKEND" in
-    # A public host makes the dashboard demand a login even on the loopback bind.
-    dashboard) public_url="public_url: http://hermes-e2e.invalid:$PORT" ;;
-    # The wildcard bind puts the Webapp behind the dashboard's sign-in.
-    gateway) webapp="webapp: {enabled: true, host: 0.0.0.0, port: $PORT}" ;;
-  esac
   cat > "$HOME_DIR/config.yaml" <<YAML
 model:
   default: "$E2E_MODEL"
@@ -78,14 +67,14 @@ approvals:
   mode: manual
   timeout: 300
 dashboard:
-  $public_url
   basic_auth:
     username: $USERNAME
     password: "$(persistent_secret password)"
     secret: "$(persistent_secret signing-secret)"
 plugins:
   enabled: [hermes-app]
-$webapp
+# The wildcard bind puts the Webapp behind the dashboard's sign-in.
+webapp: {enabled: true, host: 0.0.0.0, port: $PORT}
 YAML
   chmod 600 "$HOME_DIR/config.yaml"
 }
@@ -142,15 +131,11 @@ ENV
   chmod 600 "$ENV_FILE"
 }
 
-# One container runs the gateway (the image's main program) and, with the dashboard
-# backend, the dashboard supervised by s6. Hermes and everything the agent executes stay inside it; only
+# One container runs the gateway (the image's main program), whose Webapp listener serves the
+# app; no dashboard process runs. Hermes and everything the agent executes stay inside it; only
 # HERMES_HOME is shared with the host, at the same path so tests can inspect it.
 start_container() {
   if container_running; then echo "$CONTAINER already running"; return; fi
-  local dashboard_env=()
-  if [[ "$BACKEND" == dashboard ]]; then
-    dashboard_env=(-e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_HOST=0.0.0.0 -e "HERMES_DASHBOARD_PORT=$PORT")
-  fi
   # keep-id maps the host user to the image's own "hermes" user (uid/gid 10000), so files
   # the agent writes to HERMES_HOME belong to the host user; --user root keeps the
   # image's root bootstrap working.
@@ -159,7 +144,6 @@ start_container() {
     --userns=keep-id:uid=10000,gid=10000 --user root \
     -p "127.0.0.1:$PORT:$PORT" \
     -v "$HOME_DIR:$HOME_DIR:Z" -e "HERMES_HOME=$HOME_DIR" \
-    "${dashboard_env[@]}" \
     -e HERMES_YOLO_MODE= \
     "$IMAGE" gateway run > /dev/null
 }
@@ -179,7 +163,6 @@ up() {
   : "${E2E_MODEL:?set E2E_MODEL (model name)}"
   : "${E2E_API_KEY:?set E2E_API_KEY (API key for the provider)}"
   command -v podman > /dev/null || die "podman is required"
-  [[ "$BACKEND" == dashboard || "$BACKEND" == gateway ]] || die "HERMES_E2E_BACKEND must be dashboard or gateway"
   mkdir -p "$STATE"
   checkout_source
   IMAGE="hermes-e2e:$(cat "$STATE/src-ref")"

@@ -44,9 +44,12 @@ suspend fun ChatController.sendAndAwaitReply(prompt: String, expected: String): 
     throw AssertionError("no reply containing '$expected' (waited up to ${MODEL_TIMEOUT_MS / 1000} s): ${state.value.lastAgentOutput()}")
 }
 
-fun failMisstep(chat: ChatController): Nothing {
+/** Fails a wait for [awaited] that never came: the model most likely did not call the tool, so the tools it did call are listed. */
+fun failMisstep(chat: ChatController, awaited: String): Nothing {
     chat.failIfTurnErrored()
-    throw AssertionError("agent did not follow the prompt (model misstep, not an app bug): ${chat.state.value.lastAgentOutput()}")
+    val tools = chat.state.value.items.filterIsInstance<ChatItem.Tools>().flatMap { it.calls }
+        .joinToString { "${it.name}(${it.summary.orEmpty()})" }.ifEmpty { "none" }
+    throw AssertionError("no $awaited appeared (model misstep unless the agent called the tool): tools called: $tools; agent said: ${chat.state.value.lastAgentOutput()}")
 }
 
 /** For waits after a card was answered: the agent had done what the prompt asked, so a hang is ours to explain. */
@@ -62,7 +65,7 @@ fun ChatState.clarify(): ChatItem.Clarify? = items.filterIsInstance<ChatItem.Cla
 suspend fun ChatController.requestRemoval(directory: File): Pair<String, ChatItem.Approval> {
     val command = "rm -rf ${directory.path}"
     send("Use the terminal tool to run exactly this command and nothing else: $command")
-    val card = awaitState { it.approval() != null }?.approval() ?: failMisstep(this)
+    val card = awaitState { it.approval() != null }?.approval() ?: failMisstep(this, "approval card")
     return command to card
 }
 
@@ -78,5 +81,5 @@ suspend fun ChatController.answerGuarded(requested: String, card: ChatItem.Appro
 /** Asks the agent to let the user choose between red and blue with the clarify tool; waits for its card. */
 suspend fun ChatController.requestColourChoice(): ChatItem.Clarify {
     send("Before doing anything, use the clarify tool to ask me to choose between the options red and blue, then reply with the colour I chose.")
-    return awaitState { it.clarify() != null }?.clarify() ?: failMisstep(this)
+    return awaitState { it.clarify() != null }?.clarify() ?: failMisstep(this, "clarify card")
 }
