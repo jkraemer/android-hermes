@@ -8,8 +8,9 @@ from pathlib import Path
 
 log = logging.getLogger("hermes-app.hooks")
 
-# Platforms of turns that come through the dashboard protocol, which the app can answer.
-_APP_PLATFORMS = ("tui", "desktop")
+# Session surfaces (the client a session was created from) whose prompts the app can answer. The hook's own
+# `platform` does not name the surface: the gateway passes "local" for the app's chats.
+_APP_SURFACES = ("tui", "desktop")
 _PUSHED_KINDS = ("approval", "clarify")
 _MAX_JOB_NAME = 200
 
@@ -68,8 +69,8 @@ def make_hooks(ctx, store_factory, sender) -> dict:
         sender.submit(event)
 
     @_never_raise
-    def on_human_input_request(kind=None, request_id=None, session_id=None, platform=None, prompt=None, **kwargs):
-        if kind not in _PUSHED_KINDS or platform not in _APP_PLATFORMS:
+    def on_human_input_request(kind=None, request_id=None, session_id=None, prompt=None, **kwargs):
+        if kind not in _PUSHED_KINDS or ctx.session_surface() not in _APP_SURFACES:
             return
         sender.submit(_events.event_json(kind, session_id=session_id, request_id=request_id, text=prompt))
         # After the push, so a store failure only loses the later `resolved` push, not the approval itself.

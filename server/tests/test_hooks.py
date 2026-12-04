@@ -36,12 +36,16 @@ class FakeSender:
 
 
 class FakeCtx:
-    def __init__(self, cron=None):
+    def __init__(self, cron=None, surface="tui"):
         self.cron = cron
+        self.surface = surface
         self.hooks = {}
 
     def current_cron_execution(self):
         return self.cron
+
+    def session_surface(self):
+        return self.surface
 
     def register_hook(self, name, callback):
         self.hooks[name] = callback
@@ -54,8 +58,8 @@ CRON = SimpleNamespace(job_id="j1", job_name="Disk check")
 def env(tmp_path):
     store, sender = Store(tmp_path / "push.db"), FakeSender()
 
-    def build(cron=None):
-        ctx = FakeCtx(cron)
+    def build(cron=None, surface="tui"):
+        ctx = FakeCtx(cron, surface)
         return load_plugin().make_hooks(ctx, lambda: store, sender)
 
     return build, store, sender
@@ -107,18 +111,19 @@ def test_cron_platform_without_execution_is_not_pushed(env):
     assert sender.events == []
 
 
-@pytest.mark.parametrize("kind,platform,expected", [("approval", "tui", "approval"), ("clarify", "desktop", "clarify")])
-def test_human_input_request_is_pushed_and_remembered(env, kind, platform, expected):
+# The gateway passes platform "local" for every session it hosts; the session's surface tells the app's chats apart.
+@pytest.mark.parametrize("kind,surface,expected", [("approval", "tui", "approval"), ("clarify", "desktop", "clarify")])
+def test_human_input_request_is_pushed_and_remembered(env, kind, surface, expected):
     build, store, sender = env
-    build()["on_human_input_request"](kind=kind, request_id="r1", session_id="s1", platform=platform, prompt="rm -rf /tmp/x")
+    build(surface=surface)["on_human_input_request"](kind=kind, request_id="r1", session_id="s1", platform="local", prompt="rm -rf /tmp/x")
     assert sender.sent() == [{"v": 1, "type": expected, "session_id": "s1", "request_id": "r1", "text": "rm -rf /tmp/x"}]
     assert store.pushed_request("r1") == "s1"
 
 
-@pytest.mark.parametrize("kind,platform", [("sudo", "tui"), ("approval", "cli"), ("clarify", "telegram")])
-def test_other_human_input_requests_are_not_pushed(env, kind, platform):
+@pytest.mark.parametrize("kind,surface", [("sudo", "tui"), ("approval", "cli"), ("clarify", "telegram"), ("approval", "")])
+def test_other_human_input_requests_are_not_pushed(env, kind, surface):
     build, store, sender = env
-    build()["on_human_input_request"](kind=kind, request_id="r1", session_id="s1", platform=platform, prompt="p")
+    build(surface=surface)["on_human_input_request"](kind=kind, request_id="r1", session_id="s1", platform="local", prompt="p")
     assert sender.events == []
     assert store.pushed_request("r1") is None
 
