@@ -369,12 +369,19 @@ class ChatViewModel(
         _effect.value = null
     }
 
-    /** Makes the switch the user confirmed; a typed one tells the chat what it did, one from the sheet is reported there. */
+    /**
+     * Makes the switch the user confirmed; a typed one tells the chat what it did, one from the sheet is reported there.
+     * Hermes binds its token to the session's revision, so it may ask again with a new one; that waits for the user too.
+     */
     fun confirmModel() {
         val pending = _pendingConfirmation.getAndUpdate { null } ?: return
         launchGuarded(if (pending.inChat) "Couldn't switch the model" else "Couldn't change the model") {
             val switch = pending.retry(pending.confirm)
-            if (!pending.inChat) reportSwitch(switch, pending.retry)
+            if (switch is ModelSwitch.NeedsConfirmation) {
+                _pendingConfirmation.value = pending.copy(message = switch.message, confirm = switch.confirm)
+            } else if (!pending.inChat) {
+                reportSwitch(switch, pending.retry)
+            }
         }
     }
 

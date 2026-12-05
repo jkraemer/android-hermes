@@ -496,6 +496,27 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aTypedPickAskedAboutAgainWaitsForTheNewConfirmation() {
+        val chat = viewModel()
+        settleUntil { chat.commands.value != null }
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok1","confirm_message":"costly"}"""
+        chat.send("/model m")
+        settleUntil { chat.pendingConfirmation.value != null }
+
+        // Hermes binds the token to the session's revision, which moved meanwhile.
+        peer.results["session.mutate"] = """{"status":"confirmation_required","confirm_required":true,"confirm":"tok2","confirm_message":"still costly"}"""
+        chat.confirmModel()
+        settleUntil { chat.pendingConfirmation.value != null }
+        val pending = chat.pendingConfirmation.value!!
+        assertEquals(listOf("still costly", "tok2", "true"), listOf(pending.message, pending.confirm, pending.inChat.toString()))
+
+        peer.results["session.mutate"] = """{"revision":2,"execution_generation":0,"model":"m","provider":"p"}"""
+        chat.confirmModel()
+        settleUntil { peer.calls.count { it.first == "session.mutate" } == 3 }
+        assertEquals(obj("""{"model":"m","confirm":"tok2"}"""), peer.calls.last { it.first == "session.mutate" }.second["payload"])
+    }
+
+    @Test
     fun aFailedModelLoadIsRecordedAndTriedAgain() {
         val chat = viewModel()
         settleUntil { chat.chat.value.liveSessionId != null }
