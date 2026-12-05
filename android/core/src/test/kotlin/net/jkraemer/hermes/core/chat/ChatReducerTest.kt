@@ -245,6 +245,31 @@ class ChatReducerTest {
         )
     }
 
+    /** Hermes settles a timed-out prompt too, when it next lists the session's prompts. */
+    @Test fun aSettlementAtOrPastTheDeadlineExpiresTheCard() {
+        fun settledAt(at: Instant) = ChatInput.Event(RpcFrame.Event("approval.settled", "live", null, obj("""{"prompt_id":"p1"}""")), at)
+        fun clarifySettledAt(at: Instant) = ChatInput.Event(RpcFrame.Event("clarify.settled", "live", null, obj("""{"prompt_id":"c1"}""")), at)
+        val cards = run(
+            empty,
+            prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c","timeout_s":60}"""),
+            prompt("""{"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Which?"}"""),
+        )
+
+        assertEquals(CardStatus.Cancelled("answered elsewhere"), run(cards, settledAt(now.plusSeconds(59))).statuses.first())
+        assertEquals(CardStatus.Expired, run(cards, settledAt(now.plusSeconds(60))).statuses.first())
+        assertEquals(CardStatus.Cancelled("answered elsewhere"), run(cards, clarifySettledAt(now.plusSeconds(86_400))).statuses.last())
+    }
+
+    @Test fun ownAnswerReplacesTheGuessThatThePromptExpired() {
+        val state = run(
+            empty,
+            prompt("""{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"c","timeout_s":60}"""),
+            ChatInput.Event(RpcFrame.Event("approval.settled", "live", null, obj("""{"prompt_id":"p1"}""")), now.plusSeconds(60)),
+            ChatInput.Responded("p1", CardStatus.Answered("Allowed once")),
+        )
+        assertEquals(listOf(CardStatus.Answered("Allowed once")), state.statuses)
+    }
+
     @Test fun ownAnswerReplacesTheGuessThatAnotherClientAnswered() {
         // Hermes broadcasts the settlement before it answers the respond call that caused it.
         val state = run(

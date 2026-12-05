@@ -41,7 +41,7 @@ internal fun CardStatus.closedLabel(): String? = when (this) {
     is CardStatus.Cancelled -> "Cancelled: $reason"
 }
 
-/** [clock] drives the countdown to the auto-deny; Hermes itself closes the card when it runs out. */
+/** [clock] drives the countdown to the auto-deny; Hermes announces nothing when it runs out, so the card shows itself expired then. */
 @Composable
 fun ApprovalCard(item: ChatItem.Approval, clock: () -> Instant, onChoose: (ApprovalChoice) -> Unit, modifier: Modifier = Modifier) {
     Surface(
@@ -66,7 +66,7 @@ fun ApprovalCard(item: ChatItem.Approval, clock: () -> Instant, onChoose: (Appro
                 ClosedLabel(closed)
             } else {
                 val remaining = secondsUntil(item.deadline, clock)
-                // Hermes denies on timeout and confirms with its own event; until then the card only stops offering answers.
+                // Hermes denies on timeout without an event; past the deadline the card stops offering answers.
                 if (remaining == 0L) ClosedLabel("Expired") else Countdown(remaining)
                 if (remaining > 0) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (choice in item.choices) ChoiceButton(choice) { onChoose(choice) }

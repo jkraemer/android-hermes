@@ -27,7 +27,7 @@ fun reduce(state: ChatState, input: ChatInput): ChatState = when (input) {
 
 /** Hermes' reply to this client's answer is the truth about the prompt; it replaces the guess a settlement event led to. */
 private fun takesOwnAnswer(status: CardStatus): Boolean =
-    status == CardStatus.Open || status == CardStatus.Cancelled(ANSWERED_ELSEWHERE)
+    status == CardStatus.Open || status == CardStatus.Cancelled(ANSWERED_ELSEWHERE) || status == CardStatus.Expired
 
 /** The prompt an approval or clarify card answers; null for any other item. */
 private val ChatItem.cardPromptId: String?
@@ -90,14 +90,21 @@ private fun applyEvent(state: ChatState, input: ChatInput.Event): ChatState {
         "tool.complete" -> completeTool(state, payload)
         "approval.request", "clarify.request" ->
             addPromptCard(state, ChatInput.Prompt(payload, input.receivedAt, input.approvalTimeoutSeconds))
-        // Sent for any answer, this client's too; an answered card keeps its status.
+        // Sent for any answer, this client's too, and for a prompt that timed out; an answered card keeps its status.
         "approval.settled", "clarify.settled" -> {
             val id = payload["prompt_id"].text() ?: return state
-            state.updateCard(id) { CardStatus.Cancelled(ANSWERED_ELSEWHERE) }
+            state.updateCard(id) { card -> settledStatus(card, input.receivedAt) }
         }
         else -> state
     }
 }
+
+/**
+ * The guess at why Hermes settled [card]'s prompt when this client did not answer it: an approval settled at or past
+ * its deadline timed out, anything else was answered by another client.
+ */
+private fun settledStatus(card: ChatItem, settledAt: Instant): CardStatus =
+    if (card is ChatItem.Approval && !settledAt.isBefore(card.deadline)) CardStatus.Expired else CardStatus.Cancelled(ANSWERED_ELSEWHERE)
 
 /** A turn that opens with tool calls leaves a streaming assistant item with no text; it must not outlive the turn. */
 private fun withoutEmptyStreaming(items: List<ChatItem>): List<ChatItem> =
@@ -222,12 +229,12 @@ private fun clarifyItem(promptId: String, generation: Long, payload: JsonObject)
 private fun ChatState.updateCard(
     promptId: String,
     replaces: (CardStatus) -> Boolean = { it == CardStatus.Open },
-    status: () -> CardStatus,
+    status: (ChatItem) -> CardStatus,
 ): ChatState =
     copy(items = items.map { item ->
         when {
-            item is ChatItem.Approval && item.promptId == promptId && replaces(item.status) -> item.copy(status = status())
-            item is ChatItem.Clarify && item.promptId == promptId && replaces(item.status) -> item.copy(status = status())
+            item is ChatItem.Approval && item.promptId == promptId && replaces(item.status) -> item.copy(status = status(item))
+            item is ChatItem.Clarify && item.promptId == promptId && replaces(item.status) -> item.copy(status = status(item))
             else -> item
         }
     })
