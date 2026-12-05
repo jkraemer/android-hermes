@@ -4,19 +4,26 @@ An unofficial Android client for [Hermes Agent](https://github.com/NousResearch/
 not affiliated with Nous Research.
 
 It talks to your own Hermes the way Hermes Desktop does — through the
-dashboard's WebSocket — so the sessions you start on the phone are the same
+gateway's WebSocket — so the sessions you start on the phone are the same
 sessions the CLI and Desktop see, and the other way round. It looks and feels
 like the Claude Android app: open it and start typing.
 
 ## What you need
 
-- A Hermes dashboard (`hermes dashboard` or `hermes serve`) the phone can
-  reach — over Tailscale (plain HTTP is allowed) or behind an HTTPS proxy.
-- Password login enabled on the dashboard (`HERMES_DASHBOARD_BASIC_AUTH_*`).
-- The address you type into the app listed in the dashboard's `public_url`,
-  or Hermes refuses the request.
+- The Hermes gateway with its Webapp listener on (`webapp.enabled: true`,
+  `webapp.host` and `webapp.port` in `config.yaml`).
+  `hermes gateway migrate --backends --apply` sets this up.
+- A listener address the phone can reach: over Tailscale (plain HTTP is
+  allowed) or behind an HTTPS proxy. Set `webapp.public_url` only when a
+  reverse proxy or tunnel serves the listener.
+- Password login (`dashboard.basic_auth` username, password and secret in
+  `config.yaml`, or `HERMES_DASHBOARD_BASIC_AUTH_*`). Hermes keeps the name
+  "dashboard" for these settings.
+- For replies in a cron run's chat, the job must deliver to the inbox
+  (`deliver: inbox`, or combined, like `origin,inbox`).
 
-Tested against Hermes Agent v0.23.0.
+Tested against Hermes Agent v0.23.6.
+
 
 ## Notifications
 

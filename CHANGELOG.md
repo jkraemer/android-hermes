@@ -4,6 +4,27 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### Changed
+
+- The app works with the Hermes gateway's Webapp listener instead of
+  `hermes dashboard`, and needs Hermes Agent v0.23.6. Run
+  `hermes gateway migrate --backends --apply` to set it up, and restart only
+  the gateway after installing the plugin.
+- Replying in a cron run's chat needs the job to deliver to the inbox
+  (`deliver: inbox`, or combined, like `origin,inbox`). A run you reply to
+  becomes an ordinary chat in the session list and leaves the job's feed. If
+  you reply within a few seconds of the run ending, Hermes can refuse until
+  the gateway ends the session.
+- Empty new chats no longer appear in the session list or in search.
+- `/title` and other commands run in Hermes.
+- `/model --global` also sets Hermes' default model, and asks for
+  confirmation for expensive models.
+- After a dropped connection the chat resumes the session.
+- Approval and question pushes follow the session's surface, so they also
+  arrive for inbox runs you continued.
+- The app no longer answers sudo and secret prompts it can't show; other
+  clients can.
+
 ## [0.3.1] - 2026-11-11
 
 ### Changed

@@ -7,8 +7,9 @@ A Hermes plugin that pushes events to the Hermes Android app over WebPush (Unifi
 - reply-finished notices for the chats the app follows.
 
 Every push body is encrypted for the app's keys (RFC 8291 `aes128gcm`); the push service only sees ciphertext.
-The app registers its subscription and followed sessions through the plugin's dashboard routes
-(`/api/plugins/hermes-app`), which sit behind the dashboard's own authentication.
+The app registers its subscription and followed sessions through the plugin's routes
+(`/api/plugins/hermes-app`), which sit behind the gateway's sign-in.
+Approval and question pushes follow the session's surface: app chats and inbox runs you continued.
 
 ## Install
 
@@ -17,18 +18,15 @@ For a Hermes installed on the host with pip/uv:
     ./install.sh              # into $HERMES_HOME, default ~/.hermes
     ./install.sh /path/to/hermes-home
 
-Then enable the plugin and restart **both** the dashboard and the gateway. They are separate processes that each
-load the plugin: the dashboard serves the routes and runs the app's chat turns, the gateway runs cron.
+Then enable the plugin and restart the gateway. It serves the routes, runs the app's chat turns and runs cron.
 
     hermes plugins enable hermes-app
-    # restart `hermes dashboard` and `hermes gateway`
+    # restart `hermes gateway`
 
 (Instead of the first command, add `hermes-app` to `plugins.enabled` in `config.yaml`.)
 The plugin needs nothing beyond what Hermes ships: the standard library, `cryptography`, `httpx` and `fastapi`.
 
-The app's test notification only proves the dashboard side (routes, subscription, push service). Cron pushes come
-from the gateway, which loads the plugin on its own, so a gateway that was not restarted after install or enable
-sends none even though the test notification arrives.
+A gateway that was not restarted after install or enable has no plugin routes and sends no pushes.
 
 ## Push service
 
