@@ -470,7 +470,7 @@ class ChatControllerTest {
     }
 
     @Test fun aReconnectAfterWhichNothingHappenedKeepsTheChat() = test { peer, chat ->
-        peer.on("session.create", resumeResult(extra = ""","last_sequence":3,"revision":1,"execution_generation":1"""))
+        peer.on("session.create", resumeResult(extra = ""","last_sequence":3,"revision":1,"execution_generation":1,"replay_epoch":"e1""""))
         peer.on("prompt.submit") { throw IOException("Connection closed") }
         chat.startNew()
         runCatching { chat.send("lost") }
@@ -478,7 +478,7 @@ class ChatControllerTest {
         val before = chat.state.value.items
         peer.on(
             "session.resume",
-            resumeResult(extra = ""","last_sequence":3,"revision":2,"execution_generation":1,"info":{"model":"m","provider":"p"}"""),
+            resumeResult(extra = ""","last_sequence":3,"revision":2,"execution_generation":1,"replay_epoch":"e1","info":{"model":"m","provider":"p"}"""),
         )
 
         dropConnection(peer)
@@ -490,6 +490,24 @@ class ChatControllerTest {
         assertTrue(before == chat.state.value.items)
         assertEquals("m", chat.state.value.options?.model)
         assertEquals(2, chat.revision)
+    }
+
+    /** Hermes restarts a session's sequence at 0 in a new replay epoch, so the same position can be a different history. */
+    @Test fun aReconnectIntoAnotherReplayEpochRebuildsTheChatEvenAtTheSameSequence() = test { peer, chat ->
+        peer.on("session.create", resumeResult("""[{"role":"assistant","text":"stale"}]""", extra = ""","last_sequence":0,"replay_epoch":"e1""""))
+        chat.startNew()
+        chat.show(ChatItem.Notice("Reasoning: high"))
+        peer.on(
+            "session.resume",
+            resumeResult("""[{"role":"assistant","text":"fresh"}]""", extra = ""","last_sequence":0,"replay_epoch":"e2""""),
+        )
+
+        dropConnection(peer)
+
+        assertEquals(
+            listOf(ChatItem.Assistant("fresh", streaming = false), ChatItem.Notice("Reasoning: high")),
+            chat.state.value.items,
+        )
     }
 
     @Test fun anUnchangedReconnectStillShowsAnOpenPromptOnce() = test { peer, chat ->

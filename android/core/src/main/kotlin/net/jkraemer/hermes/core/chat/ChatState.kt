@@ -86,6 +86,8 @@ data class ChatState(
     val items: List<ChatItem> = emptyList(),
     val running: Boolean = false,
     val lastSeq: Long = 0,
+    /** The replay epoch of the snapshot the chat adopted; [lastSeq] only means something within one epoch. */
+    val replayEpoch: String? = null,
     /** Null until Hermes has told the session's options; a lazy session has none yet. */
     val options: SessionOptions? = null,
 )

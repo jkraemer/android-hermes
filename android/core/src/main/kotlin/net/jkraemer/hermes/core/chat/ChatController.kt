@@ -389,8 +389,10 @@ class ChatController(
      * and its `prompts` are those still waiting for the user, each shown as a card, once.
      *
      * When [reattaching] after the chat missed events, the lines only this client has survive: a snapshot that shows
-     * nothing happened meanwhile (the chat's last sequence and running state) leaves the chat's items as they are, and
-     * otherwise those lines follow the snapshot's transcript in their order.
+     * nothing happened meanwhile (the chat's replay epoch, last sequence and running state) leaves the chat's items as
+     * they are, and otherwise those lines follow the snapshot's transcript in their order. The epoch is part of the
+     * check because Hermes restarts a session's sequence at 0 in a new epoch, so equal sequences only match within one;
+     * a snapshot without an epoch never matches.
      */
     private fun adopt(result: JsonObject, requestedStoredId: String?, reattaching: Boolean) {
         val messages = (result["messages"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
@@ -401,9 +403,12 @@ class ChatController(
                 liveSessionId = result.text("session_id"),
                 storedSessionId = result.text("stored_session_id") ?: requestedStoredId,
                 lastSeq = result.long("last_sequence") ?: 0,
+                replayEpoch = result.text("replay_epoch"),
                 options = optionsIn(result),
             )
-            _state.value = if (reattaching && attached.lastSeq == current.lastSeq && running == current.running) {
+            _state.value = if (reattaching && attached.replayEpoch != null && attached.replayEpoch == current.replayEpoch &&
+                attached.lastSeq == current.lastSeq && running == current.running
+            ) {
                 attached.copy(items = current.items, running = running)
             } else {
                 val rebuilt = reduce(attached, ChatInput.Transcript(messages, running))
