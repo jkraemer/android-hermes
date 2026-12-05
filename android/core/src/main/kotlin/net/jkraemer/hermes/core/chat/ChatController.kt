@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -209,16 +210,17 @@ class ChatController(
 
     internal fun liveSessionId(): String = requireLiveSession()
 
-    internal suspend fun call(method: String, params: JsonObject, timeoutMs: Long = 30_000): JsonObject {
+    /**
+     * A session call of [method]. Its [params] are built once a resync after a dropped connection has ended, as they
+     * name the session and its fences, which the resync may change.
+     */
+    internal suspend fun call(method: String, timeoutMs: Long = 30_000, params: JsonObjectBuilder.() -> Unit): JsonObject {
         awaitReattached()
-        return peer.call(method, params, timeoutMs).jsonObject
+        return peer.call(method, buildJsonObject(params), timeoutMs).jsonObject
     }
 
-    /** A `config.set` call; the result is Hermes' key/value answer. */
-    internal suspend fun configSet(params: JsonObject): JsonObject {
-        awaitReattached()
-        return peer.call("config.set", params).jsonObject
-    }
+    /** A `config.set` call, its [params] built as for [call]; the result is Hermes' key/value answer. */
+    internal suspend fun configSet(params: JsonObjectBuilder.() -> Unit): JsonObject = call("config.set", params = params)
 
     /**
      * A `session.mutate` of [operation] with [payload], fenced by the session's [revision] and [executionGeneration];
@@ -240,14 +242,14 @@ class ChatController(
 
     /** The request id is fresh per attempt: Hermes takes a repeated one for a retry of the same request. */
     private suspend fun mutateOnce(operation: String, payload: JsonObject, timeoutMs: Long): JsonObject =
-        call("session.mutate", buildJsonObject {
+        call("session.mutate", timeoutMs) {
             put("session_id", requireLiveSession())
             put("request_id", UUID.randomUUID().toString())
             put("expected_revision", revision)
             put("expected_generation", executionGeneration)
             put("operation", operation)
             put("payload", payload)
-        }, timeoutMs)
+        }
 
     /** Takes the fences [source] tells, if it tells both; a result that committed nothing tells none. */
     private fun adoptFences(source: JsonObject): Boolean {

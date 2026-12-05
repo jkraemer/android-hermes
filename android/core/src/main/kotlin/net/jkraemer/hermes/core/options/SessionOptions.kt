@@ -2,6 +2,7 @@ package net.jkraemer.hermes.core.options
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
@@ -160,13 +161,13 @@ suspend fun ChatController.runOptionCommand(key: String, arg: String): OptionCha
     val global = GLOBAL_FLAG in words
     val value = words.filter { it != GLOBAL_FLAG }.joinToString(" ")
     // Hermes ignores a fast scope; the default is written by a call without a session.
-    if (global && key == "fast") configSet(buildJsonObject { put("key", key); put("value", value) })
-    val result = configSet(buildJsonObject {
+    if (global && key == "fast") configSet { put("key", key); put("value", value) }
+    val result = configSet {
         put("key", key)
         put("session_id", liveSessionId())
         put("value", value)
         if (global && key != "fast") put("scope", "global")
-    })
+    }
     val reported = result.text("value").orEmpty()
     // A global YOLO is Hermes' approvals mode; no session.info need follow when the session has no agent yet.
     val patch = optionsPatchFor(key, reported)
@@ -236,7 +237,8 @@ private fun ChatController.showModelSwitch(switch: ModelSwitch) {
     }
 }
 
-private fun ChatController.sessionParams(key: String, value: String) = buildJsonObject {
+/** A session's `config.set` params, built when the call is made. */
+private fun ChatController.sessionParams(key: String, value: String): JsonObjectBuilder.() -> Unit = {
     put("key", key)
     put("session_id", liveSessionId())
     put("value", value)

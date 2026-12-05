@@ -21,6 +21,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import net.jkraemer.hermes.core.options.ModelRef
+import net.jkraemer.hermes.core.options.setYolo
+import net.jkraemer.hermes.core.options.switchModel
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
@@ -531,6 +534,66 @@ class ChatControllerTest {
         interrupting.join()
 
         assertEquals(1, peer.callsOf("session.interrupt").size)
+    }
+
+    /** A chat attached as `live1` whose reconnect resync waits for [release]; the resume attaches it as `live2` on fences 5 and 2. */
+    private suspend fun reattachingElsewhere(peer: FakePeer, chat: ChatController, release: CompletableDeferred<Unit>, prompts: String = "[]") {
+        peer.on("session.resume") {
+            release.await()
+            Json.parseToJsonElement(
+                resumeResult(prompts = prompts, extra = ""","revision":5,"execution_generation":2""").replace("\"live1\"", "\"live2\""),
+            )
+        }
+        dropConnection(peer)
+    }
+
+    @Test fun anOptionChangeRightAfterTheReconnectNamesTheResumedSession() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        peer.on("config.set", """{"key":"yolo","value":"1"}""")
+        chat.startNew()
+        val release = CompletableDeferred<Unit>()
+        reattachingElsewhere(peer, chat, release)
+
+        val setting = launch { chat.setYolo(true) }
+        assertTrue(peer.callsOf("config.set").isEmpty())
+        release.complete(Unit)
+        setting.join()
+
+        assertEquals(listOf(obj("""{"key":"yolo","session_id":"live2","value":"1"}""")), peer.callsOf("config.set").map { it.second })
+    }
+
+    @Test fun aModelPickRightAfterTheReconnectIsFencedByTheResumedSession() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        peer.on("session.mutate", """{"revision":6,"execution_generation":2,"model":"m","provider":"p"}""")
+        chat.startNew()
+        val release = CompletableDeferred<Unit>()
+        reattachingElsewhere(peer, chat, release)
+
+        val picking = launch { chat.switchModel(ModelRef(provider = "p", model = "m")) }
+        assertTrue(peer.callsOf("session.mutate").isEmpty())
+        release.complete(Unit)
+        picking.join()
+
+        val mutation = peer.callsOf("session.mutate").single().second
+        assertEquals(
+            listOf("live2", "5", "2"),
+            listOf("session_id", "expected_revision", "expected_generation").map { mutation[it]!!.jsonPrimitive.content },
+        )
+    }
+
+    @Test fun anAnswerRightAfterTheReconnectNamesTheResumedSession() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]"))
+        peer.on("approval.respond", RESOLVED)
+        chat.open("stored1")
+        val release = CompletableDeferred<Unit>()
+        reattachingElsewhere(peer, chat, release, prompts = "[$APPROVAL_PROMPT]")
+
+        val answering = launch { chat.answerApproval("p1", ApprovalChoice.ONCE) }
+        assertTrue(peer.callsOf("approval.respond").isEmpty())
+        release.complete(Unit)
+        answering.join()
+
+        assertEquals("live2", peer.callsOf("approval.respond").single().second["session_id"]!!.jsonPrimitive.content)
     }
 
     @Test fun aSendWaitingForAFailedResumeGoesAhead() = test { peer, chat ->

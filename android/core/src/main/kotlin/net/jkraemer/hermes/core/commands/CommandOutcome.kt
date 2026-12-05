@@ -2,7 +2,6 @@ package net.jkraemer.hermes.core.commands
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.ChatItem
@@ -74,17 +73,17 @@ private suspend fun ChatController.runOption(key: String, arg: String) {
 private suspend fun ChatController.exec(command: SlashCommand, typed: SlashCommand, catalog: CommandCatalog, defaults: ModelDefaults, hops: Int): CommandOutcome {
     val bareName = command.name.removePrefix("/")
     val result = try {
-        call("slash.exec", buildJsonObject {
+        call("slash.exec", EXEC_TIMEOUT_MS) {
             put("session_id", liveSessionId())
             put("command", "$bareName ${command.arg}".trim())
-        }, EXEC_TIMEOUT_MS)
+        }
     } catch (e: RpcException) {
         if (e.error.code != SKILL_COMMAND_ERROR) throw e
-        call("command.dispatch", buildJsonObject {
+        call("command.dispatch") {
             put("session_id", liveSessionId())
             put("name", bareName)
             put("arg", command.arg)
-        })
+        }
     }
     return directive(result, command, typed, catalog, defaults, hops)
 }
