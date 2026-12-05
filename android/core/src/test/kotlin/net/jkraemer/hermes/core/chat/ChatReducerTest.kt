@@ -260,6 +260,19 @@ class ChatReducerTest {
         assertEquals(CardStatus.Cancelled("answered elsewhere"), run(cards, clarifySettledAt(now.plusSeconds(86_400))).statuses.last())
     }
 
+    @Test fun aSessionsInfoNamesItsTitle() {
+        val chat = ChatState(liveSessionId = "live", storedSessionId = "stored")
+        fun info(payload: String, session: String? = "live") = RpcFrame.Event("session.info", session, 3, obj(payload))
+
+        assertEquals("Auto title", chat.titleIn(info("""{"model":"m","title":"Auto title"}""")))
+        assertEquals("Named", chat.titleIn(info("""{"stored_session_id":"stored","title":"Named"}""", session = null)))
+        assertEquals(null, chat.titleIn(info("""{"model":"m","title":"Other"}""", session = "live2")))
+        assertEquals(null, chat.titleIn(info("""{"stored_session_id":"stored2","title":"Other"}""")))
+        assertEquals(null, chat.titleIn(info("""{"stored_session_id":"stored","pending":[],"running":false}""")))
+        assertEquals(null, chat.titleIn(info("""{"model":"m","title":"  "}""")))
+        assertEquals(null, chat.titleIn(RpcFrame.Event("session.updated", "live", 3, obj("""{"title":"x"}"""))))
+    }
+
     @Test fun ownAnswerReplacesTheGuessThatThePromptExpired() {
         val state = run(
             empty,

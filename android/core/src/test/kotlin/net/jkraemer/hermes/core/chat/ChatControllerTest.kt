@@ -412,6 +412,18 @@ class ChatControllerTest {
         assertEquals("p1", chat.approval.promptId)
     }
 
+    @Test fun theTitleIsReadFromTheSessionsInfo() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        chat.startNew()
+        peer.on("session.info", """{"title":"Named","model":"m"}""")
+
+        assertEquals("Named", chat.readTitle())
+        assertEquals(obj("""{"session_id":"live1"}"""), peer.callsOf("session.info").single().second)
+
+        peer.on("session.info", """{"title":null,"model":"m"}""")
+        assertEquals(null, chat.readTitle())
+    }
+
     @Test fun interruptCallsSessionInterrupt() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         peer.on("session.interrupt", "{}")

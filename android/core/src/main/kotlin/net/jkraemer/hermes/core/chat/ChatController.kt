@@ -238,6 +238,10 @@ class ChatController(
         else -> CardStatus.Cancelled(ANSWERED_ELSEWHERE)
     }
 
+    /** The session's title as Hermes stored it, null while it has none; Hermes announces no event when `/title` sets it. */
+    suspend fun readTitle(): String? =
+        call("session.info") { put("session_id", requireLiveSession()) }.text("title")?.takeIf { it.isNotBlank() }
+
     suspend fun interrupt() {
         awaitReattached()
         peer.call("session.interrupt", buildJsonObject { put("session_id", requireLiveSession()) })

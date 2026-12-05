@@ -20,9 +20,6 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import net.jkraemer.hermes.core.HermesLog
 import net.jkraemer.hermes.core.chat.ApprovalChoice
 import net.jkraemer.hermes.core.chat.CardStatus
@@ -30,6 +27,7 @@ import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.ChatItem
 import net.jkraemer.hermes.core.chat.ChatState
 import net.jkraemer.hermes.core.chat.RpcPeer
+import net.jkraemer.hermes.core.chat.titleIn
 import net.jkraemer.hermes.core.commands.CommandCatalog
 import net.jkraemer.hermes.core.commands.CommandOutcome
 import net.jkraemer.hermes.core.commands.commandCatalog
@@ -176,7 +174,7 @@ class ChatViewModel(
         scope.launch { chat.map { it.running }.distinctUntilChanged().collect { running -> if (running) _switchDeferred.value = false } }
         scope.launch { markSeenWhileVisible() }
         scope.launch { publishVisibleSession() }
-        scope.launch { peer.events.collect { event -> if (event.type in TITLE_EVENTS) onTitleEvent(event.type, event.payload) } }
+        scope.launch { peer.events.collect { event -> chat.value.titleIn(event)?.let { _title.value = it } } }
     }
 
     /**
@@ -256,14 +254,6 @@ class ChatViewModel(
         for (item in items) if (item is ChatItem.Assistant && !item.streaming) markdown.parse(item.markdown)
     }
 
-    /** `session.title` names the session by its stored id; `session.info` carries it as `title` next to `stored_session_id`. */
-    private fun onTitleEvent(type: String, payload: JsonObject) {
-        val state = chat.value
-        val sessionKey = payload.string(if (type == "session.title") "session_id" else "stored_session_id")
-        val title = payload.string("title")?.takeIf { it.isNotBlank() }
-        if (title != null && sessionKey != null && sessionKey == state.storedSessionId) _title.value = title
-    }
-
     /** Starts loading the catalogue unless a load is in flight; a failed one leaves [commands] as it was. */
     private fun loadCatalog(): Deferred<Unit> {
         catalogLoad?.takeIf { it.isActive }?.let { return it }
@@ -297,6 +287,18 @@ class ChatViewModel(
             controller.send(text)
         } else {
             handle(controller.runCommand(command, catalog, modelDefaults))
+            if (catalog.canonical(command.name) == "/title" && command.arg.isNotBlank()) showStoredTitle()
+        }
+    }
+
+    /** After `/title <name>`: Hermes announces nothing and may store the name cleaned up, so the title is read back. */
+    private suspend fun showStoredTitle() {
+        try {
+            controller.readTitle()?.let { _title.value = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.log("Couldn't read the title: ${e::class.simpleName}")
         }
     }
 
@@ -452,10 +454,4 @@ class ChatViewModel(
     }
 
     override fun onCleared() = close()
-
-    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-
-    private companion object {
-        val TITLE_EVENTS = setOf("session.title", "session.info")
-    }
 }

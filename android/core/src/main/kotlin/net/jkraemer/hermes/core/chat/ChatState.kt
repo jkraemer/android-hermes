@@ -1,6 +1,7 @@
 package net.jkraemer.hermes.core.chat
 
 import kotlinx.serialization.json.JsonObject
+import net.jkraemer.hermes.core.json.text
 import net.jkraemer.hermes.core.options.OptionsPatch
 import net.jkraemer.hermes.core.options.SessionOptions
 import net.jkraemer.hermes.core.rpc.RpcFrame
@@ -88,6 +89,18 @@ data class ChatState(
     /** Null until Hermes has told the session's options; a lazy session has none yet. */
     val options: SessionOptions? = null,
 )
+
+/**
+ * The title a `session.info` [event] gives this chat's session, or null when it names none or another session. One
+ * that carries `stored_session_id` names its session by that; Hermes' republish after an auto-title carries none and
+ * is the live session's by the event's own session id.
+ */
+fun ChatState.titleIn(event: RpcFrame.Event): String? {
+    if (event.type != "session.info") return null
+    val stored = event.payload.text("stored_session_id")
+    val ours = if (stored != null) stored == storedSessionId else event.sessionId != null && event.sessionId == liveSessionId
+    return if (ours) event.payload.text("title")?.takeIf { it.isNotBlank() } else null
+}
 
 sealed interface ChatInput {
     /** The messages of a `session.resume` / `session.create` result. */

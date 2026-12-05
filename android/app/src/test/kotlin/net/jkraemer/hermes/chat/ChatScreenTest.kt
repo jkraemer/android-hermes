@@ -547,7 +547,8 @@ class ChatScreenTest {
         show(title = "Morning briefing")
         compose.onNodeWithText("Morning briefing").assertIsDisplayed()
 
-        peer.event("session.title", """{"session_id":"stored1","title":"Renamed by Hermes"}""")
+        // Hermes' auto-title republishes the live session's info with its title, and no stored id.
+        peer.event("session.info", """{"model":"m","provider":"p","title":"Renamed by Hermes"}""")
         waitForText("Renamed by Hermes")
     }
 

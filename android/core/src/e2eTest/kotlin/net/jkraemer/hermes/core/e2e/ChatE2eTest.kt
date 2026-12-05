@@ -1,12 +1,19 @@
 package net.jkraemer.hermes.core.e2e
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import net.jkraemer.hermes.core.chat.ApprovalChoice
 import net.jkraemer.hermes.core.chat.CardStatus
 import net.jkraemer.hermes.core.chat.ChatController
+import net.jkraemer.hermes.core.chat.titleIn
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +52,19 @@ class ChatE2eTest {
 
         chat.sendAndAwaitReply("Reply with exactly the word: pong", "pong")
         Unit
+    }
+
+    /** Hermes titles a chat from its first message and republishes the session's info with the title, without a stored id. */
+    @Test
+    fun theFirstMessageTitlesTheChat() = runBlocking {
+        val chat = newChat()
+        val titled = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(MODEL_TIMEOUT_MS) { client!!.rpc.events.mapNotNull { chat.state.value.titleIn(it) }.first() }
+        }
+
+        chat.sendAndAwaitReply("Reply with exactly the word: pong", "pong")
+
+        assertNotNull("no session.info with a title for the chat", titled.await())
     }
 
     @Test

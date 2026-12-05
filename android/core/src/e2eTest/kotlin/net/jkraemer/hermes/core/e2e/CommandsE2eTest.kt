@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.UUID
 
 class CommandsE2eTest {
     @get:Rule
@@ -42,6 +43,19 @@ class CommandsE2eTest {
         assertTrue("/title is in the Skills group", title!!.group != "Skills")
         assertTrue("no skills: ${catalog.entries}", catalog.entries.any { it.group == "Skills" })
         assertEquals("/title", catalog.canonical("/TITLE"))
+    }
+
+    /** Hermes publishes no event for `/title`; the app reads the title back. Titles are unique, hence the random one. */
+    @Test
+    fun titleCommandSetsTheTitleTheAppReadsBack() = runBlocking {
+        val app = E2eClient.connect(folder.newFile()).also { client = it }
+        val chat = app.newChat().also { it.startNew() }
+        val catalog = app.rpc.commandCatalog(chat.state.value.liveSessionId)
+        val title = "e2e title ${UUID.randomUUID().toString().take(8)}"
+
+        chat.runCommand(parseSlashCommand("/title $title")!!, catalog, app.modelDefaults)
+
+        assertEquals(chat.state.value.items.toString(), title, chat.readTitle())
     }
 
     @Test

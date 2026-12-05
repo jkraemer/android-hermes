@@ -384,6 +384,31 @@ class ChatViewModelTest {
         assertTrue(submitted().isEmpty())
     }
 
+    /** `/title` publishes no event; the chat reads the title Hermes stored, which may differ from what was typed. */
+    @Test
+    fun aTitleCommandShowsTheTitleHermesStored() {
+        val chat = viewModel()
+        settleUntil { chat.commands.value != null }
+        peer.results["session.info"] = """{"title":"Renamed","model":"m"}"""
+
+        chat.send("/title  Renamed ")
+        settleUntil { chat.title.value == "Renamed" }
+
+        assertEquals(obj("""{"session_id":"live1"}"""), peer.calls.single { it.first == "session.info" }.second)
+    }
+
+    @Test
+    fun aTitleCommandWithoutANameLeavesTheTitle() {
+        val chat = viewModel()
+        settleUntil { chat.commands.value != null }
+
+        chat.send("/title")
+        settleUntil { "slash.exec" in methods() }
+        settle()
+
+        assertTrue("session.info" !in methods())
+    }
+
     @Test
     fun commandWaitsForCatalog() {
         val gate = CompletableDeferred<Unit>()
