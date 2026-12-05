@@ -448,7 +448,7 @@ class ChatControllerTest {
     @Test fun aDroppedConnectionResumesTheSession() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
-        peer.on("session.resume", resumeResult("""[{"role":"user","text":"hi"},{"role":"assistant","text":"yo"}]"""))
+        peer.on("session.resume", resumeResult("""[{"role":"user","text":"hi"},{"role":"assistant","text":"yo"}]""", extra = ""","last_sequence":4"""))
         val before = peer.calls.size
 
         dropConnection(peer)
@@ -456,6 +456,85 @@ class ChatControllerTest {
         assertEquals(listOf("session.resume" to obj("""{"session_id":"stored1"}""")), peer.calls.drop(before))
         assertEquals("live1", chat.state.value.liveSessionId)
         assertEquals(listOf(ChatItem.User("hi"), ChatItem.Assistant("yo", streaming = false)), chat.state.value.items)
+    }
+
+    @Test fun aReconnectAfterWhichNothingHappenedKeepsTheChat() = test { peer, chat ->
+        peer.on("session.create", resumeResult(extra = ""","last_sequence":3,"revision":1,"execution_generation":1"""))
+        peer.on("prompt.submit") { throw IOException("Connection closed") }
+        chat.startNew()
+        runCatching { chat.send("lost") }
+        chat.show(ChatItem.Notice("Reasoning: high"))
+        val before = chat.state.value.items
+        peer.on(
+            "session.resume",
+            resumeResult(extra = ""","last_sequence":3,"revision":2,"execution_generation":1,"info":{"model":"m","provider":"p"}"""),
+        )
+
+        dropConnection(peer)
+
+        assertEquals(
+            listOf(ChatItem.User("lost", sendFailed = true), ChatItem.Error("Connection closed"), ChatItem.Notice("Reasoning: high")),
+            chat.state.value.items,
+        )
+        assertTrue(before == chat.state.value.items)
+        assertEquals("m", chat.state.value.options?.model)
+        assertEquals(2, chat.revision)
+    }
+
+    @Test fun anUnchangedReconnectStillShowsAnOpenPromptOnce() = test { peer, chat ->
+        peer.on("session.resume", resumeResult(prompts = "[$APPROVAL_PROMPT]", extra = ""","last_sequence":3""", running = true))
+        chat.open("stored1")
+
+        dropConnection(peer)
+
+        assertEquals("p1", chat.approval.promptId)
+    }
+
+    @Test fun aReconnectAfterWhichTheSessionMovedOnRebuildsItAndKeepsTheAppsOwnLines() = test { peer, chat ->
+        peer.on("session.resume", resumeResult("""[{"role":"user","text":"q"}]""", prompts = "[$APPROVAL_PROMPT]", extra = ""","last_sequence":2""", running = true))
+        peer.on("approval.respond", RESOLVED)
+        peer.on("prompt.submit") { throw RpcException(RpcError(4009, "session busy")) }
+        chat.open("stored1")
+        chat.answerApproval("p1", ApprovalChoice.DENY)
+        chat.show(ChatItem.Notice("Model: m (session)"))
+        runCatching { chat.send("lost") }
+        peer.event("clarify.request", CLARIFY_PROMPT, seq = 3)
+        peer.on(
+            "session.resume",
+            resumeResult(
+                """[{"role":"user","text":"q"},{"role":"assistant","text":"a"}]""",
+                prompts = "[$CLARIFY_PROMPT]",
+                extra = ""","last_sequence":9""",
+                running = true,
+            ),
+        )
+
+        dropConnection(peer)
+
+        val items = chat.state.value.items
+        assertEquals(
+            listOf(
+                ChatItem.User("q"),
+                ChatItem.Assistant("a", streaming = false),
+                ChatItem.Notice("Model: m (session)"),
+                ChatItem.User("lost", sendFailed = true),
+                ChatItem.Error("session busy"),
+            ),
+            items.filter { it !is ChatItem.Approval && it !is ChatItem.Clarify },
+        )
+        assertEquals(listOf("Approval", "Notice", "User", "Error", "Clarify"), items.drop(2).map { it.javaClass.simpleName })
+        assertEquals(CardStatus.Answered("Denied"), items.filterIsInstance<ChatItem.Approval>().single().status)
+        assertEquals(CardStatus.Open, items.filterIsInstance<ChatItem.Clarify>().single().status)
+    }
+
+    @Test fun aReconnectWhoseRunningStateChangedRebuildsTheChat() = test { peer, chat ->
+        peer.on("session.create", resumeResult(extra = ""","last_sequence":3""", running = true))
+        chat.startNew()
+        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"done"}]""", extra = ""","last_sequence":3"""))
+
+        dropConnection(peer)
+
+        assertEquals(listOf<ChatItem>(ChatItem.Assistant("done", streaming = false)), chat.state.value.items)
     }
 
     @Test fun eventsDuringTheResumeApplyOnceAfterIt() = test { peer, chat ->
@@ -767,7 +846,7 @@ class ChatControllerTest {
         }
 
         assertFalse(chat.state.value.running)
-        assertEquals(ChatItem.User("hello"), chat.state.value.items.first())
+        assertEquals(ChatItem.User("hello", sendFailed = true), chat.state.value.items.first())
         assertEquals(ChatItem.Error("Connection closed"), chat.state.value.items.last())
     }
 

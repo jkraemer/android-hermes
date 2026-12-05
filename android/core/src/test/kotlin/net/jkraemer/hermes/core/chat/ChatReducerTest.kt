@@ -67,7 +67,7 @@ class ChatReducerTest {
     @Test fun deltasAccumulateIntoStreamingAssistant() {
         val state = run(
             empty,
-            ChatInput.UserSent("q"),
+            ChatInput.UserSent(ChatItem.User("q")),
             event("message.start", seq = 1),
             event("message.delta", """{"text":"Hel"}""", seq = 2),
             event("message.delta", """{"text":"lo"}""", seq = 3),
@@ -330,7 +330,7 @@ class ChatReducerTest {
     @Test fun completeDropsEmptyStreamingItemLeftByToolOnlyTurn() {
         val state = run(
             empty,
-            ChatInput.UserSent("q"),
+            ChatInput.UserSent(ChatItem.User("q")),
             event("message.start"),
             event("tool.start", """{"tool_id":"t1","name":"ls"}"""),
             event("tool.complete", """{"tool_id":"t1"}"""),

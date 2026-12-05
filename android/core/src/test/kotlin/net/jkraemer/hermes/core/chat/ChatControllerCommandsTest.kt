@@ -318,7 +318,7 @@ class ChatControllerCommandsTest {
         peer.on("command.dispatch", """{"type":"skill","message":"P","display":"/arxiv x","name":"arxiv"}""")
         peer.on("prompt.submit", refused(4009, "session busy"))
         chat.run("/arxiv x")
-        assertEquals(listOf(ChatItem.User("/arxiv x", "skill_invocation"), ChatItem.Error("session busy")), chat.items())
+        assertEquals(listOf(ChatItem.User("/arxiv x", "skill_invocation", sendFailed = true), ChatItem.Error("session busy")), chat.items())
     }
 
     @Test

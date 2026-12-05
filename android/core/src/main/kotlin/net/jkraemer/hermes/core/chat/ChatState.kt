@@ -35,9 +35,10 @@ sealed interface ChatItem {
     /**
      * A user row. [displayKind] is Hermes' type for a row it wrote itself in the user's place, such as a
      * `model_switch` marker; null for what the user wrote. `skill_invocation` is what the user wrote too, shown as
-     * the skill they invoked.
+     * the skill they invoked. [sendFailed] marks a row this client sent that Hermes did not take, so Hermes'
+     * transcript does not have it.
      */
-    data class User(val text: String, val displayKind: String? = null) : ChatItem {
+    data class User(val text: String, val displayKind: String? = null, val sendFailed: Boolean = false) : ChatItem {
         /** Whether the user wrote it. */
         val isOwn: Boolean get() = isOwnUserMessage(displayKind)
     }
@@ -91,7 +92,11 @@ data class ChatState(
 sealed interface ChatInput {
     /** The messages of a `session.resume` / `session.create` result. */
     data class Transcript(val messages: List<JsonObject>, val running: Boolean) : ChatInput
-    data class UserSent(val text: String, val displayKind: String? = null) : ChatInput
+    /** The user's [row], added as the chat sends it. */
+    data class UserSent(val row: ChatItem.User) : ChatInput
+
+    /** Hermes did not take the send of [row], the instance [UserSent] added, for the reason in [message]. */
+    data class SendFailed(val row: ChatItem.User, val message: String) : ChatInput
 
     /** A local line appended to the chat, such as a command's notice or error. */
     data class ItemAdded(val item: ChatItem) : ChatInput

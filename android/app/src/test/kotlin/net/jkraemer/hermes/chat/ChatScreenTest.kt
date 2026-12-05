@@ -186,8 +186,8 @@ class ChatScreenTest {
     /** The long chat of six questions, scrolled to its end, while the first half of reply 7 streams in. */
     private fun streamHalfALongReply() {
         showLongChat(6)
-        peer.event("message.start")
-        peer.event("message.delta", textPayload(longReply(1, 15)))
+        peer.event("message.start", seq = 1)
+        peer.event("message.delta", textPayload(longReply(1, 15)), seq = 2)
         waitForText("Reply 7 paragraph 15 says", substring = true)
         compose.waitForIdle()
         compose.onNode(hasText("Reply 7 paragraph 15 says", substring = true)).assertIsDisplayed()

@@ -152,16 +152,17 @@ class ChatController(
     private suspend fun resume(storedSessionId: String) = peer.call("session.resume", buildJsonObject { put("session_id", storedSessionId) })
 
     /**
-     * Attaches the chat to the session [request] answers with, a `session.resume` / `session.create` result. Hermes
+     * Attaches the chat to the session [request] answers with, a `session.resume` / `session.create` result, as
+     * [adopt] does for [reattaching]. Hermes
      * attaches this client before it answers, so live events can arrive ahead of the answer: they are held and applied
      * after it, those its snapshot already contains being dropped by their sequence number. A failed request discards
      * them, as the chat they would apply to was not attached.
      */
-    private suspend fun attach(requestedStoredId: String?, request: suspend () -> JsonElement) {
+    private suspend fun attach(requestedStoredId: String?, reattaching: Boolean = false, request: suspend () -> JsonElement) {
         synchronized(lock) { heldEvents = mutableListOf() }
         var attached = false
         try {
-            adopt(request().jsonObject, requestedStoredId)
+            adopt(request().jsonObject, requestedStoredId, reattaching)
             attached = true
         } finally {
             synchronized(lock) {
@@ -178,7 +179,8 @@ class ChatController(
         // Before the user row is added: the resume replaces the chat.
         awaitReattached()
         val live = requireLiveSession()
-        feed(ChatInput.UserSent(shownAs, displayKind))
+        val row = ChatItem.User(shownAs, displayKind)
+        feed(ChatInput.UserSent(row))
         try {
             peer.call("prompt.submit", buildJsonObject {
                 put("session_id", live)
@@ -187,7 +189,7 @@ class ChatController(
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            feed(ChatInput.Event(RpcFrame.Event("error", live, null, buildJsonObject { put("message", e.userMessage() ?: "Sending failed") }), clock()))
+            feed(ChatInput.SendFailed(row, e.userMessage() ?: "Sending failed"))
             throw e
         }
     }
@@ -379,21 +381,29 @@ class ChatController(
      * Replaces the chat with the session in a `session.resume` / `session.create` result. The
      * result's `last_sequence` is the last event the snapshot contains, so events up to it are
      * dropped as already shown; its `revision` and `execution_generation` are the session's fences,
-     * and its `prompts` are those still waiting for the user, each shown as a card.
+     * and its `prompts` are those still waiting for the user, each shown as a card, once.
+     *
+     * When [reattaching] after the chat missed events, the lines only this client has survive: a snapshot that shows
+     * nothing happened meanwhile (the chat's last sequence and running state) leaves the chat's items as they are, and
+     * otherwise those lines follow the snapshot's transcript in their order.
      */
-    private fun adopt(result: JsonObject, requestedStoredId: String?) {
+    private fun adopt(result: JsonObject, requestedStoredId: String?, reattaching: Boolean) {
         val messages = (result["messages"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
         val running = (result["running"] as? JsonPrimitive)?.booleanOrNull ?: false
         synchronized(lock) {
-            _state.value = reduce(
-                ChatState(
-                    liveSessionId = result.text("session_id"),
-                    storedSessionId = result.text("stored_session_id") ?: requestedStoredId,
-                    lastSeq = result.long("last_sequence") ?: 0,
-                    options = optionsIn(result),
-                ),
-                ChatInput.Transcript(messages, running),
+            val current = _state.value
+            val attached = ChatState(
+                liveSessionId = result.text("session_id"),
+                storedSessionId = result.text("stored_session_id") ?: requestedStoredId,
+                lastSeq = result.long("last_sequence") ?: 0,
+                options = optionsIn(result),
             )
+            _state.value = if (reattaching && attached.lastSeq == current.lastSeq && running == current.running) {
+                attached.copy(items = current.items, running = running)
+            } else {
+                val rebuilt = reduce(attached, ChatInput.Transcript(messages, running))
+                if (reattaching) rebuilt.copy(items = rebuilt.items + current.items.filter { it.isOnlyInThisClient }) else rebuilt
+            }
             revision = result.long("revision") ?: 0
             executionGeneration = result.long("execution_generation") ?: 0
             val receivedAt = clock()
@@ -403,14 +413,24 @@ class ChatController(
         }
     }
 
+    /** A line Hermes' snapshot of the session cannot reproduce: one the app wrote, a closed card, an unsent row. */
+    private val ChatItem.isOnlyInThisClient: Boolean
+        get() = when (this) {
+            is ChatItem.Notice, is ChatItem.Error -> true
+            is ChatItem.Approval -> status != CardStatus.Open
+            is ChatItem.Clarify -> status != CardStatus.Open
+            is ChatItem.User -> sendFailed
+            is ChatItem.Assistant, is ChatItem.Tools -> false
+        }
+
     private fun optionsIn(result: JsonObject): SessionOptions? =
         (result["info"] as? JsonObject)?.let(::sessionOptionsFrom)
 
     /**
-     * After a dropped socket the chat may have missed events, and Hermes replays none: the session
-     * is resumed by its stored id, which replaces the chat with Hermes' snapshot. Live events that
-     * arrive meanwhile are applied after it, those the snapshot already contains being dropped by
-     * their sequence number.
+     * After a dropped socket or a replay gap the chat may have missed events, and Hermes replays none:
+     * the session is resumed by its stored id, and the chat catches up with Hermes' snapshot while
+     * keeping the lines only it has (see [adopt]). Live events that arrive meanwhile are applied after
+     * it, those the snapshot already contains being dropped by their sequence number.
      */
     private suspend fun resyncAfterDrop() {
         val stored: String
@@ -420,7 +440,7 @@ class ChatController(
         }
         // An unfinished resync discards what it held: the chat it would apply to is out of date.
         try {
-            open(stored)
+            attach(stored, reattaching = true) { resume(stored) }
             log.log("resync: resumed")
         } catch (e: CancellationException) {
             throw e

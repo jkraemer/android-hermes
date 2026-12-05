@@ -54,8 +54,8 @@ internal class FakePeer : RpcPeer {
         )
     }
 
-    fun event(type: String, payload: String = "{}") {
-        events.tryEmit(RpcFrame.Event(type, "live1", null, obj(payload)))
+    fun event(type: String, payload: String = "{}", seq: Long? = null) {
+        events.tryEmit(RpcFrame.Event(type, "live1", seq, obj(payload)))
     }
 }
 

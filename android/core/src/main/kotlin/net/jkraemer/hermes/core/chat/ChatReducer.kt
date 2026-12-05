@@ -16,7 +16,8 @@ import java.time.Instant
 
 fun reduce(state: ChatState, input: ChatInput): ChatState = when (input) {
     is ChatInput.Transcript -> state.copy(items = transcriptItems(input.messages), running = input.running)
-    is ChatInput.UserSent -> state.copy(items = state.items + ChatItem.User(input.text, input.displayKind), running = true)
+    is ChatInput.UserSent -> state.copy(items = state.items + input.row, running = true)
+    is ChatInput.SendFailed -> sendFailed(state, input)
     is ChatInput.ItemAdded -> state.copy(items = state.items + input.item)
     is ChatInput.Event -> reduceEvent(state, input)
     is ChatInput.Prompt -> addPromptCard(state, input)
@@ -105,6 +106,15 @@ private fun applyEvent(state: ChatState, input: ChatInput.Event): ChatState {
  */
 private fun settledStatus(card: ChatItem, settledAt: Instant): CardStatus =
     if (card is ChatItem.Approval && !settledAt.isBefore(card.deadline)) CardStatus.Expired else CardStatus.Cancelled(ANSWERED_ELSEWHERE)
+
+/**
+ * Marks the row of a send Hermes did not take and says why; the row is found by identity, as an earlier one may read
+ * the same. The turn it would have started does not run.
+ */
+private fun sendFailed(state: ChatState, input: ChatInput.SendFailed): ChatState {
+    val items = state.items.map { if (it === input.row) input.row.copy(sendFailed = true) else it }
+    return state.copy(items = withoutEmptyStreaming(items) + ChatItem.Error(input.message), running = false)
+}
 
 /** A turn that opens with tool calls leaves a streaming assistant item with no text; it must not outlive the turn. */
 private fun withoutEmptyStreaming(items: List<ChatItem>): List<ChatItem> =
