@@ -24,7 +24,6 @@ like the Claude Android app: open it and start typing.
 
 Tested against Hermes Agent v0.23.6.
 
-
 ## Notifications
 
 Notifications for cron job reports, approvals, questions and finished replies

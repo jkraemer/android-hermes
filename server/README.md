@@ -26,8 +26,6 @@ Then enable the plugin and restart the gateway. It serves the routes, runs the a
 (Instead of the first command, add `hermes-app` to `plugins.enabled` in `config.yaml`.)
 The plugin needs nothing beyond what Hermes ships: the standard library, `cryptography`, `httpx` and `fastapi`.
 
-A gateway that was not restarted after install or enable has no plugin routes and sends no pushes.
-
 ## Push service
 
 Pushes go through whatever endpoint the UnifiedPush distributor gives the app; with ntfy.sh that is a public

@@ -307,11 +307,13 @@ class ChatController(
     }
 
     /**
-     * Waits for a resync after a dropped connection to end, as Hermes refuses session calls on a
-     * socket the session has not been resumed on. A call made once the connection is Ready cannot
-     * slip past it: the wait is armed when the controller sees Connecting, and RpcConnection stays
-     * Connecting for at least its reconnect delay and handshake before Ready. While the connection
-     * is not Ready no resync can run, so the call goes ahead and fails as it would have.
+     * Waits for a resync after a dropped connection or a replay gap to end, as Hermes refuses session
+     * calls on a socket the session has not been resumed on. A call made once the connection is Ready
+     * cannot slip past it: the wait is armed when the controller sees Connecting (or the gap), and
+     * RpcConnection stays Connecting for at least its reconnect delay and handshake before Ready. A
+     * call made while the connection is not Ready does not wait, as no resync can run then. A call
+     * already waiting rides through another drop: it waits on until the resync after that drop ends,
+     * or until [close].
      */
     private suspend fun awaitReattached() {
         if (peer.state.value != ConnectionState.Ready) return
