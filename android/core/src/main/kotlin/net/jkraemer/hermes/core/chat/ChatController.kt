@@ -59,6 +59,9 @@ private val STALE_FENCES = setOf("revision_conflict", "stale_generation")
  */
 private val FENCE_EVENTS = setOf("session.info", "session.updated")
 
+/** The event that tells a client its subscription to the session ended while its socket stays open. */
+private const val REPLAY_GAP = "session.replay_gap"
+
 /**
  * One chat session: loads or creates it, keeps [state] up to date from the connection's events,
  * and sends prompts and answers. It subscribes on construction because the connection does not
@@ -70,7 +73,7 @@ private val FENCE_EVENTS = setOf("session.info", "session.updated")
  */
 class ChatController(
     private val peer: RpcPeer,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val log: HermesLog = HermesLog.None,
     private val newSubmissionId: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Instant = Instant::now,
@@ -99,7 +102,7 @@ class ChatController(
     @Volatile private var approvalTimeoutSeconds = APPROVAL_TIMEOUT_SECONDS
 
     private val collectors: List<Job>
-    private var resync: Job? = null
+    @Volatile private var resync: Job? = null
 
     init {
         collectors = listOf(
@@ -110,24 +113,36 @@ class ChatController(
                     if (connection == ConnectionState.Connecting) {
                         dropped = true
                         resync?.cancel()
-                        synchronized(lock) { if (reattached.isCompleted) reattached = CompletableDeferred() }
+                        armReattachGate()
                     } else if (connection == ConnectionState.Ready) {
                         scope.launch { loadApprovalTimeout() }
                         if (dropped) {
                             dropped = false
-                            // A cancelled resync must have released the hold before the next one takes it.
-                            val previous = resync
-                            resync = scope.launch {
-                                previous?.cancelAndJoin()
-                                resyncAfterDrop()
-                                // Not reached when cancelled by a newer drop, whose resync completes it instead.
-                                synchronized(lock) { reattached.complete(Unit) }
-                            }
+                            startResync()
                         }
                     }
                 }
             },
         )
+    }
+
+    /** Session calls wait from here until the next resync ends. */
+    private fun armReattachGate() {
+        synchronized(lock) { if (reattached.isCompleted) reattached = CompletableDeferred() }
+    }
+
+    /** Resumes the session after its events stopped reaching this client; replaces a resync still running. */
+    private fun startResync() {
+        synchronized(lock) {
+            // A cancelled resync must have released the hold before the next one takes it.
+            val previous = resync
+            resync = scope.launch {
+                previous?.cancelAndJoin()
+                resyncAfterDrop()
+                // Not reached when cancelled by a newer drop, whose resync completes it instead.
+                synchronized(lock) { reattached.complete(Unit) }
+            }
+        }
     }
 
     suspend fun open(storedSessionId: String) {
@@ -309,11 +324,26 @@ class ChatController(
     }
 
     private fun onEvent(event: RpcFrame.Event) {
+        if (event.type == REPLAY_GAP) {
+            onReplayGap(event)
+            return
+        }
         val input = ChatInput.Event(event, clock(), approvalTimeoutSeconds)
         synchronized(lock) {
             heldEvents?.let { it += input; return }
             if (_state.value.liveSessionId != null) apply(input)
         }
+    }
+
+    /**
+     * Hermes ended this client's subscription to the session because its backlog overflowed, but kept the socket:
+     * the chat missed events as after a dropped connection, and resyncs the same way.
+     */
+    private fun onReplayGap(event: RpcFrame.Event) {
+        val live = _state.value.liveSessionId
+        if (live == null || event.sessionId != live) return
+        armReattachGate()
+        startResync()
     }
 
     /** Applies a live event to the chat; one of [FENCE_EVENTS] the chat accepts also tells the session's fences. */

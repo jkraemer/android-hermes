@@ -618,6 +618,44 @@ class ChatControllerTest {
         assertEquals(1, peer.callsOf("prompt.submit").size)
     }
 
+    /** Hermes ends the subscription of a peer whose backlog overflowed but keeps its socket open. */
+    @Test fun aReplayGapResumesTheSession() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        chat.startNew()
+        peer.on("session.resume", resumeResult("""[{"role":"assistant","text":"missed"}]""", extra = ""","last_sequence":9"""))
+
+        peer.event("session.replay_gap", """{"replay_epoch":"e1","latest_seq":9}""")
+
+        assertEquals(listOf(obj("""{"session_id":"stored1"}""")), peer.callsOf("session.resume").map { it.second })
+        assertEquals(listOf<ChatItem>(ChatItem.Assistant("missed", streaming = false)), chat.state.value.items)
+        assertEquals(9, chat.state.value.lastSeq)
+    }
+
+    @Test fun aSendRightAfterAReplayGapWaitsForTheResume() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        peer.on("prompt.submit", "{}")
+        chat.startNew()
+        val release = CompletableDeferred<Unit>()
+        peer.on("session.resume") { release.await(); Json.parseToJsonElement(resumeResult()) }
+        peer.event("session.replay_gap", """{"replay_epoch":"e1","latest_seq":9}""")
+
+        val sending = launch { chat.send("x") }
+        assertTrue(peer.callsOf("prompt.submit").isEmpty())
+        release.complete(Unit)
+        sending.join()
+
+        assertEquals(1, peer.callsOf("prompt.submit").size)
+    }
+
+    @Test fun anotherSessionsReplayGapIsIgnored() = test { peer, chat ->
+        peer.on("session.create", resumeResult())
+        chat.startNew()
+
+        peer.event("session.replay_gap", """{"replay_epoch":"e1","latest_seq":9}""", session = "live2")
+
+        assertTrue(peer.callsOf("session.resume").isEmpty())
+    }
+
     @Test fun readyWithoutPriorDropDoesNotResync() = test { peer, chat ->
         peer.on("session.create", resumeResult())
         chat.startNew()
