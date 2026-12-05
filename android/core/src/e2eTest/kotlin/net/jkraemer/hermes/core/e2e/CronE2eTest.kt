@@ -3,6 +3,8 @@ package net.jkraemer.hermes.core.e2e
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -35,6 +37,13 @@ class CronE2eTest {
     /** Creates a daily job that runs [prompt] and returns its id; the test deletes it afterwards. */
     private suspend fun E2eClient.createJob(name: String, prompt: String): String =
         createCronJob(name, prompt).also { createdJobs += it }
+
+    /** What the job's feed lists: the session ids of its shown runs, oldest first. */
+    private suspend fun E2eClient.feedOf(job: String): List<String> {
+        val runs = cron.runs(job).runs
+        val replies = FinalReplies(sessions::finalReply)
+        return feedEntries(runs, runs.associate { it.sessionId to replies.of(it) }).map { it.sessionId }
+    }
 
     @Test
     fun aRunThatHadNothingToReportEndsSilent() = runBlocking {
@@ -82,8 +91,9 @@ class CronE2eTest {
         )
     }
 
+    /** On the gateway the first reply turns an Inbox run into an ordinary chat, which Hermes no longer lists as a run. */
     @Test
-    fun aReplyInARunsChatLeavesTheRunsReportAsItsFeedEntry() = runBlocking {
+    fun aRunRepliedToBecomesAChatAndLeavesTheFeed() = runBlocking {
         val app = connect()
         val job = app.createJob(
             uniqueName("e2e-reply"),
@@ -91,6 +101,7 @@ class CronE2eTest {
         )
         val run = app.runOnce(job)
         app.awaitFiledToInbox(run)
+        assertEquals("feed of $job before the reply", listOf(run.sessionId), app.feedOf(job))
 
         // What the feed's composer does: open the run's session and send the reply there.
         val chat = app.newChat()
@@ -98,12 +109,16 @@ class CronE2eTest {
         chat.sendAndAwaitReply("Reply with exactly the word: reply-ok", "reply-ok")
         chat.awaitState { !it.running } ?: throw AssertionError("the reply's turn did not end: ${chat.state.value.lastAgentOutput()}")
 
-        val runs = app.cron.runs(job).runs
-        val replies = FinalReplies(app.sessions::finalReply)
-        val entries = feedEntries(runs, runs.associate { it.sessionId to replies.of(it) })
-        assertEquals("feed of $job: $entries", listOf(run.sessionId), entries.map { it.sessionId })
-        assertTrue("the entry is not the run's report: ${entries.single().reply}", entries.single().reply.contains("cron-ok"))
-        assertFalse("the entry is the answer to the reply: ${entries.single().reply}", entries.single().reply.contains("reply-ok"))
+        assertEquals("feed of $job after the reply", listOf<String>(), app.feedOf(job))
+        val listed = app.sessions.list(limit = 100).sessions.singleOrNull { it.id == run.sessionId }
+            ?: throw AssertionError("run ${run.sessionId} is not in the session list")
+        assertFalse("run ${run.sessionId} is still listed as a cron run: ${listed.source}", listed.isCron)
+        val answers = Json.parseToJsonElement(app.rest("GET", "api/sessions/${run.sessionId}/messages?order=oldest&limit=20&inline_images=false"))
+            .jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+            .filter { it["role"]?.jsonPrimitive?.content == "assistant" }
+            .mapNotNull { ((it["text"] ?: it["content"]) as? JsonPrimitive)?.contentOrNull }
+        assertTrue("the chat lacks the run's report: $answers", answers.any { it.contains("cron-ok") })
+        assertTrue("the chat lacks the answer to the reply: $answers", answers.any { it.contains("reply-ok") })
     }
 
     @Test
