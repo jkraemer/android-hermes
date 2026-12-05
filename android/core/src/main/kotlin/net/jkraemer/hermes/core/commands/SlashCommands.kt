@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.RpcPeer
+import net.jkraemer.hermes.core.json.text
 
 /** A command in the slash menu; [name] carries its leading slash. */
 data class SlashEntry(val name: String, val description: String, val group: String)
@@ -75,8 +76,6 @@ fun commandCatalogFrom(result: JsonObject): CommandCatalog {
 /** The catalogue of [sessionId]'s session (its skills depend on the session's directory); the default one without. */
 suspend fun RpcPeer.commandCatalog(sessionId: String?): CommandCatalog =
     commandCatalogFrom(call("commands.catalog", buildJsonObject { sessionId?.let { put("session_id", it) } }) as JsonObject)
-
-private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
 /** The `[key, description]` rows of a catalogue `pairs` array. */
 private fun JsonElement?.pairs(): List<Pair<String, String>> = (this as? JsonArray).orEmpty().mapNotNull { row ->

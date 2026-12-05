@@ -4,9 +4,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import net.jkraemer.hermes.core.json.text
 
 /**
  * [reason] is the machine-readable cause Hermes sends in the error's `data`, such as `SESSION_NOT_OWNED`; [data] is
@@ -33,8 +33,6 @@ sealed interface RpcFrame {
     data class Event(val type: String, val sessionId: String?, val seq: Long?, val payload: JsonObject) : RpcFrame
 }
 
-private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-
 /**
  * Returns null for anything that is not a frame this client understands; never throws. Server
  * requests (`sudo`, `secret`, …) are among them: Hermes sends them to every viewer of a session and
@@ -47,16 +45,16 @@ fun parseFrame(line: String): RpcFrame? {
         null
     } ?: return null
     val id = root["id"] as? JsonPrimitive
-    val method = root["method"].asString()
+    val method = root["method"].text()
     val params = root["params"] as? JsonObject
     return when {
         method == "event" -> {
             if (params == null) return null
-            val type = params["type"].asString() ?: return null
+            val type = params["type"].text() ?: return null
             RpcFrame.Event(
                 type = type,
                 // Hermes sends "" for an event that belongs to no session.
-                sessionId = params["session_id"].asString()?.takeIf { it.isNotEmpty() },
+                sessionId = params["session_id"].text()?.takeIf { it.isNotEmpty() },
                 seq = (params["seq"] as? JsonPrimitive)?.longOrNull,
                 payload = params["payload"] as? JsonObject ?: JsonObject(emptyMap()),
             )
@@ -67,8 +65,8 @@ fun parseFrame(line: String): RpcFrame? {
                 val data = it["data"] as? JsonObject
                 RpcError(
                     (it["code"] as? JsonPrimitive)?.intOrNull ?: return null,
-                    it["message"].asString().orEmpty(),
-                    data?.get("reason").asString(),
+                    it["message"].text().orEmpty(),
+                    data?.get("reason").text(),
                     data,
                 )
             }

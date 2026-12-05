@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.RpcPeer
+import net.jkraemer.hermes.core.json.text
 
 /** A model as Hermes addresses it: the [provider]'s slug and the [model] id. */
 data class ModelRef(val provider: String, val model: String)
@@ -65,7 +66,5 @@ private fun JsonObject.toCapabilities() = ModelCapabilities(
     canDisableReasoning = this["can_disable_reasoning"].flag() ?: DEFAULT_CAPABILITIES.canDisableReasoning,
     fast = this["fast"].flag() ?: DEFAULT_CAPABILITIES.fast,
 )
-
-private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
 private fun JsonElement?.flag(): Boolean? = (this as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull

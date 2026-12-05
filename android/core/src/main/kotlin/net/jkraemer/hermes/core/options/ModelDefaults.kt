@@ -4,13 +4,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.bodyOf
+import net.jkraemer.hermes.core.json.flag
+import net.jkraemer.hermes.core.json.text
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -38,12 +37,10 @@ class ModelDefaults(private val baseUrl: HttpUrl, private val client: OkHttpClie
         val url = baseUrl.newBuilder().addPathSegments("api/model/set").build()
         val answer = Json.parseToJsonElement(client.bodyOf(Request.Builder().url(url).post(body.toRequestBody(jsonMediaType)).build())).jsonObject
         if (answer.flag("ok")) return@withContext
-        val message = (answer["confirm_message"] as? JsonPrimitive)?.contentOrNull
+        val message = answer.text("confirm_message")
         if (answer.flag("confirm_required")) throw ConfirmationRequiredException(message.orEmpty())
         throw IOException(message ?: "Hermes did not set the default model")
     }
-
-    private fun JsonObject.flag(key: String) = (this[key] as? JsonPrimitive)?.booleanOrNull == true
 }
 
 /** Hermes would set the default model only once the user confirmed it; [message] says why. */

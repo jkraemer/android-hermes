@@ -2,14 +2,13 @@ package net.jkraemer.hermes.core.options
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
 import net.jkraemer.hermes.core.chat.ChatInput
 import net.jkraemer.hermes.core.chat.ChatItem
+import net.jkraemer.hermes.core.json.flag
+import net.jkraemer.hermes.core.json.text
 
 /**
  * What a chat session runs on. [reasoning] is "" for Hermes' default and "none" for off. [yolo] is what Hermes
@@ -234,8 +233,6 @@ private fun ChatController.showModelSwitch(switch: ModelSwitch) {
     }
 }
 
-private fun ChatController.show(item: ChatItem) = feed(ChatInput.ItemAdded(item))
-
 private fun ChatController.sessionParams(key: String, value: String) = buildJsonObject {
     put("key", key)
     put("session_id", liveSessionId())
@@ -243,7 +240,3 @@ private fun ChatController.sessionParams(key: String, value: String) = buildJson
 }
 
 private fun ChatController.applyOptions(patch: OptionsPatch) = feed(ChatInput.OptionsChanged(patch))
-
-private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-
-private fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true

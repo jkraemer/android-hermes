@@ -6,9 +6,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.longOrNull
+import net.jkraemer.hermes.core.json.long
+import net.jkraemer.hermes.core.json.text
 import net.jkraemer.hermes.core.options.patched
 import net.jkraemer.hermes.core.options.sessionOptionsFrom
 import net.jkraemer.hermes.core.rpc.RpcFrame
@@ -37,20 +37,19 @@ private val ChatItem.cardPromptId: String?
         else -> null
     }
 
-private fun JsonElement?.string(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 private fun JsonElement?.boolean(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 
 private fun transcriptItems(messages: List<JsonObject>): List<ChatItem> {
     val items = mutableListOf<ChatItem>()
     for (message in messages) {
-        val text = message["text"].string() ?: message["content"].string() ?: ""
-        when (message["role"].string()) {
-            "user" -> items += ChatItem.User(text, message["display_kind"].string())
+        val text = message["text"].text() ?: message["content"].text() ?: ""
+        when (message["role"].text()) {
+            "user" -> items += ChatItem.User(text, message["display_kind"].text())
             "assistant" -> items += ChatItem.Assistant(text, streaming = false)
             "tool" -> {
                 val call = ToolCall(
-                    toolId = message["tool_call_id"].string() ?: "",
-                    name = message["name"].string() ?: "",
+                    toolId = message["tool_call_id"].text() ?: "",
+                    name = message["name"].text() ?: "",
                     summary = null,
                     done = true,
                     failed = false,
@@ -84,16 +83,16 @@ private fun applyEvent(state: ChatState, input: ChatInput.Event): ChatState {
             else state.copy(items = items + ChatItem.Assistant("", streaming = true))
         }
         "session.info" -> sessionOptionsFrom(payload)?.let { state.copy(options = it) } ?: state
-        "message.delta" -> appendDelta(state, payload["text"].string() ?: "")
+        "message.delta" -> appendDelta(state, payload["text"].text() ?: "")
         "message.complete" -> completeMessage(state, payload)
-        "error" -> state.copy(items = withoutEmptyStreaming(state.items) + ChatItem.Error(payload["message"].string() ?: "error"), running = false)
+        "error" -> state.copy(items = withoutEmptyStreaming(state.items) + ChatItem.Error(payload["message"].text() ?: "error"), running = false)
         "tool.start" -> startTool(state, payload)
         "tool.complete" -> completeTool(state, payload)
         "approval.request", "clarify.request" ->
             addPromptCard(state, ChatInput.Prompt(payload, input.receivedAt, input.approvalTimeoutSeconds))
         // Sent for any answer, this client's too; an answered card keeps its status.
         "approval.settled", "clarify.settled" -> {
-            val id = payload["prompt_id"].string() ?: return state
+            val id = payload["prompt_id"].text() ?: return state
             state.updateCard(id) { CardStatus.Cancelled(ANSWERED_ELSEWHERE) }
         }
         else -> state
@@ -115,7 +114,7 @@ private fun appendDelta(state: ChatState, text: String): ChatState {
 }
 
 private fun completeMessage(state: ChatState, payload: JsonObject): ChatState {
-    val text = payload["text"].string()
+    val text = payload["text"].text()
     var items = withoutEmptyStreaming(state.items)
     val index = items.indexOfLast { it is ChatItem.Assistant && it.streaming }
     if (index >= 0) {
@@ -124,14 +123,14 @@ private fun completeMessage(state: ChatState, payload: JsonObject): ChatState {
     } else if (text != null) {
         items = items + ChatItem.Assistant(text, streaming = false)
     }
-    payload["error"].string()?.let { items = items + ChatItem.Error(it) }
+    payload["error"].text()?.let { items = items + ChatItem.Error(it) }
     return state.copy(items = items, running = false)
 }
 
 private fun startTool(state: ChatState, payload: JsonObject): ChatState {
     val call = ToolCall(
-        toolId = payload["tool_id"].string() ?: return state,
-        name = payload["name"].string() ?: "",
+        toolId = payload["tool_id"].text() ?: return state,
+        name = payload["name"].text() ?: "",
         summary = null,
         done = false,
         failed = false,
@@ -151,12 +150,12 @@ private fun isFailure(payload: JsonObject): Boolean {
         error is JsonPrimitive -> error.content.isNotEmpty()
         else -> true
     }
-    return flagged || payload["status"].string() == "error"
+    return flagged || payload["status"].text() == "error"
 }
 
 private fun completeTool(state: ChatState, payload: JsonObject): ChatState {
-    val toolId = payload["tool_id"].string() ?: return state
-    val summary = payload["summary"].string()
+    val toolId = payload["tool_id"].text() ?: return state
+    val summary = payload["summary"].text()
     val failed = isFailure(payload)
     return state.copy(items = state.items.map { item ->
         if (item is ChatItem.Tools && item.calls.any { it.toolId == toolId }) {
@@ -170,10 +169,10 @@ private fun completeTool(state: ChatState, payload: JsonObject): ChatState {
 /** Adds the card for [prompt] unless the chat already shows one for its prompt id. */
 private fun addPromptCard(state: ChatState, prompt: ChatInput.Prompt): ChatState {
     val payload = prompt.payload
-    val promptId = payload["prompt_id"].string() ?: return state
-    val generation = (payload["execution_generation"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: return state
+    val promptId = payload["prompt_id"].text() ?: return state
+    val generation = payload.long("execution_generation") ?: return state
     if (state.items.any { it.cardPromptId == promptId }) return state
-    val item = when (payload["kind"].string()) {
+    val item = when (payload["kind"].text()) {
         "approval" -> approvalItem(promptId, generation, payload, prompt.receivedAt, prompt.approvalTimeoutSeconds)
         "clarify" -> clarifyItem(promptId, generation, payload)
         else -> return state
@@ -192,14 +191,14 @@ private fun approvalItem(
     defaultTimeoutSeconds: Long,
 ): ChatItem.Approval {
     val choices = (payload["choices"] as? JsonArray)?.mapNotNull { choice ->
-        ApprovalChoice.entries.firstOrNull { it.wire == choice.string() }
+        ApprovalChoice.entries.firstOrNull { it.wire == choice.text() }
     } ?: BASE_APPROVAL_CHOICES
     val timeoutSeconds = approvalTimeoutOrNull((payload["timeout_s"] as? JsonPrimitive)?.doubleOrNull) ?: defaultTimeoutSeconds
     return ChatItem.Approval(
         promptId = promptId,
         executionGeneration = generation,
-        command = payload["command"].string() ?: "",
-        description = payload["description"].string()?.takeIf { it.isNotEmpty() },
+        command = payload["command"].text() ?: "",
+        description = payload["description"].text()?.takeIf { it.isNotEmpty() },
         choices = choices,
         deadline = receivedAt.plusSeconds(timeoutSeconds),
         status = CardStatus.Open,
@@ -209,8 +208,8 @@ private fun approvalItem(
 private fun clarifyItem(promptId: String, generation: Long, payload: JsonObject): ChatItem.Clarify {
     val question = ClarifyQuestion(
         qid = promptId,
-        question = payload["question"].string() ?: "",
-        choices = (payload["choices"] as? JsonArray)?.mapNotNull { it.string() }.orEmpty(),
+        question = payload["question"].text() ?: "",
+        choices = (payload["choices"] as? JsonArray)?.mapNotNull { it.text() }.orEmpty(),
         multiSelect = payload["multi_select"].boolean() ?: false,
     )
     return ChatItem.Clarify(promptId, generation, listOf(question), CardStatus.Open)

@@ -17,13 +17,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.longOrNull
 import java.io.IOException
 import net.jkraemer.hermes.core.HermesLog
+import net.jkraemer.hermes.core.json.long
+import net.jkraemer.hermes.core.json.text
 import net.jkraemer.hermes.core.options.SessionOptions
 import net.jkraemer.hermes.core.options.sessionOptionsFrom
 import net.jkraemer.hermes.core.rpc.RpcException
@@ -191,7 +191,7 @@ class ChatController(
      * and was answered by another client otherwise.
      */
     private fun statusAfterAnswer(result: JsonObject, answered: CardStatus, deadline: Instant?): CardStatus = when {
-        result.string("status") != "already_resolved" -> answered
+        result.text("status") != "already_resolved" -> answered
         deadline != null && !clock().isBefore(deadline) -> CardStatus.Expired
         else -> CardStatus.Cancelled(ANSWERED_ELSEWHERE)
     }
@@ -293,6 +293,9 @@ class ChatController(
     private fun requireLiveSession(): String =
         checkNotNull(_state.value.liveSessionId) { "No chat session is open" }
 
+    /** Adds [item], a local line such as a command's notice or error, to the chat. */
+    internal fun show(item: ChatItem) = feed(ChatInput.ItemAdded(item))
+
     internal fun feed(input: ChatInput) {
         synchronized(lock) { _state.value = reduce(_state.value, input) }
     }
@@ -317,8 +320,8 @@ class ChatController(
         synchronized(lock) {
             _state.value = reduce(
                 ChatState(
-                    liveSessionId = result.string("session_id"),
-                    storedSessionId = result.string("stored_session_id") ?: requestedStoredId,
+                    liveSessionId = result.text("session_id"),
+                    storedSessionId = result.text("stored_session_id") ?: requestedStoredId,
                     lastSeq = result.long("last_sequence") ?: 0,
                     options = optionsIn(result),
                 ),
@@ -371,12 +374,6 @@ class ChatController(
             }
         }
     }
-
-    private fun JsonObject.string(key: String): String? =
-        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-
-    private fun JsonObject.long(key: String): Long? =
-        (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
 
     private val ApprovalChoice.label: String
         get() = when (this) {

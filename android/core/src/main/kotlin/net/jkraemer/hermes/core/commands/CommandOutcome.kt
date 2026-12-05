@@ -2,13 +2,11 @@ package net.jkraemer.hermes.core.commands
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.ChatController
-import net.jkraemer.hermes.core.chat.ChatInput
 import net.jkraemer.hermes.core.chat.ChatItem
+import net.jkraemer.hermes.core.json.text
 import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.options.ModelSwitch
 import net.jkraemer.hermes.core.options.runModelCommand
@@ -124,9 +122,5 @@ private suspend fun ChatController.submitShown(text: String, shownAs: String = t
     }
 }
 
-private fun ChatController.show(item: ChatItem) = feed(ChatInput.ItemAdded(item))
-
 /** What the chat shows for the message a directive sends: Hermes' `display`, never the message itself when it has one. */
 private fun JsonObject.shown(): String? = text("display")?.takeIf { it.isNotBlank() }
-
-private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
