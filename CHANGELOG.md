@@ -4,6 +4,8 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
 ### Changed
 
 - The app works with the Hermes gateway's Webapp listener instead of
