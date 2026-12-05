@@ -54,6 +54,12 @@ private const val APP_SURFACE = "tui"
 private val STALE_FENCES = setOf("revision_conflict", "stale_generation")
 
 /**
+ * The events that tell the session's current fences. Turns move them without a mutation, and `session.info` is the
+ * only place Hermes tells a viewer the revision a later mutation must present.
+ */
+private val FENCE_EVENTS = setOf("session.info", "session.updated")
+
+/**
  * One chat session: loads or creates it, keeps [state] up to date from the connection's events,
  * and sends prompts and answers. It subscribes on construction because the connection does not
  * replay events to late collectors.
@@ -306,7 +312,18 @@ class ChatController(
         val input = ChatInput.Event(event, clock(), approvalTimeoutSeconds)
         synchronized(lock) {
             heldEvents?.let { it += input; return }
-            if (_state.value.liveSessionId != null) feed(input)
+            if (_state.value.liveSessionId != null) apply(input)
+        }
+    }
+
+    /** Applies a live event to the chat; one of [FENCE_EVENTS] the chat accepts also tells the session's fences. */
+    private fun apply(input: ChatInput.Event) {
+        synchronized(lock) {
+            val before = _state.value
+            feed(input)
+            val event = input.event
+            val fresh = event.seq.let { it == null || it > before.lastSeq }
+            if (event.type in FENCE_EVENTS && event.sessionId == before.liveSessionId && fresh) adoptFences(event.payload)
         }
     }
 
@@ -372,7 +389,7 @@ class ChatController(
             // An unfinished resync discards what it held: the chat it would apply to is out of date.
             synchronized(lock) {
                 val held = heldEvents.also { heldEvents = null }
-                if (complete) held?.forEach(::feed)
+                if (complete) held?.forEach(::apply)
             }
         }
     }

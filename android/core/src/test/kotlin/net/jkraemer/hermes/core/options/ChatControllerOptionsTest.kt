@@ -95,6 +95,34 @@ class ChatControllerOptionsTest {
         assertEquals(BASE.copy(model = "m", provider = "p2"), options(chat))
     }
 
+    /** Turns move the fences without a mutation; Hermes tells viewers the new ones in `session.info`. */
+    @Test
+    fun aPickAfterATurnIsFencedByWhatSessionInfoSaid() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":4,"execution_generation":3,"model":"m","provider":"p"}""")
+
+        peer.event("session.info", """{"stored_session_id":"live1","pending":[],"running":false,"execution_generation":3,"revision":3}""", seq = 1)
+        chat.switchModel(ModelRef(provider = "p", model = "m"))
+
+        assertEquals(listOf(3L, 3L), peer.mutations().single().let { listOf(it.long("expected_revision"), it.long("expected_generation")) })
+    }
+
+    @Test
+    fun sessionUpdatedTellsTheFencesToo() = test { peer, chat ->
+        peer.event("session.updated", """{"revision":7,"execution_generation":2,"operation":"model","model":"m"}""", seq = 1)
+
+        assertEquals(listOf(7L, 2L), listOf(chat.revision, chat.executionGeneration))
+    }
+
+    @Test
+    fun fencesOfAnotherSessionOrAnOldEventAreNotTaken() = test { peer, chat ->
+        peer.event("session.info", """{"revision":3,"execution_generation":1}""", seq = 5)
+        peer.event("session.info", """{"revision":9,"execution_generation":9}""", seq = 6, session = "live2")
+        peer.event("session.info", """{"revision":8,"execution_generation":8}""", seq = 4)
+        peer.event("session.info", """{"revision":8}""", seq = 7)
+
+        assertEquals(listOf(3L, 1L), listOf(chat.revision, chat.executionGeneration))
+    }
+
     @Test
     fun switchModelReportsTheWarning() = test { peer, chat ->
         peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"gpt-5","provider":"openrouter","warning":"no pricing"}""")
