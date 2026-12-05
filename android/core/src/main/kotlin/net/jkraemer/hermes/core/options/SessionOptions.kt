@@ -115,8 +115,9 @@ suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults
     }
     // A deferred pick has not been through Hermes' expensive-model check yet; an applied or confirmed one has.
     val confirmed = sessionSwitch is ModelSwitch.Applied || confirm != null
+    val defaultModel = result.text("model") ?: model
     val switch = try {
-        defaults.setMain(ModelRef(provider = provider, model = result.text("model") ?: model), confirmed)
+        defaults.setMain(ModelRef(provider = provider, model = defaultModel), confirmed)
         if (sessionSwitch is ModelSwitch.Applied) sessionSwitch.copy(scope = GLOBAL_SCOPE) else sessionSwitch
     } catch (e: CancellationException) {
         throw e
@@ -130,6 +131,8 @@ suspend fun ChatController.runModelCommand(args: String, defaults: ModelDefaults
         return sessionSwitch
     }
     showModelSwitch(switch)
+    // An applied switch says "(global)"; a deferred one names the session's next model only.
+    if (switch is ModelSwitch.Deferred) show(ChatItem.Notice("Default model: $defaultModel"))
     return switch
 }
 
@@ -214,7 +217,7 @@ private fun ChatController.modelSwitch(result: JsonObject, provider: String?, sc
     }
     val model = result.text("model").orEmpty()
     val warning = result.text("warning")?.takeIf { it.isNotBlank() }
-    applyOptions(OptionsPatch(model = model, provider = result.text("provider") ?: provider))
+    applyOptions(OptionsPatch(model = model.takeIf { it.isNotEmpty() }, provider = result.text("provider") ?: provider))
     return if (status == "deferred") ModelSwitch.Deferred(warning, model) else ModelSwitch.Applied(warning, model, scope)
 }
 

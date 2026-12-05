@@ -184,6 +184,34 @@ class ChatControllerOptionsTest {
     }
 
     @Test
+    fun aResultWithoutAModelLeavesTheModelShown() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0}""")
+
+        chat.switchModel(ModelRef(provider = "p2", model = "m"))
+
+        assertEquals("a", options(chat)?.model)
+    }
+
+    @Test
+    fun aResultWithoutAProviderShowsThePickedOne() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"m"}""")
+
+        chat.switchModel(ModelRef(provider = "p2", model = "m"))
+
+        assertEquals(BASE.copy(model = "m", provider = "p2"), options(chat))
+    }
+
+    @Test
+    fun aDeferredPickTakesTheFencesItReports() = test { peer, chat ->
+        peer.on("session.mutate", """{"status":"deferred","model":"m","revision":4,"execution_generation":3}""")
+
+        chat.switchModel(ModelRef(provider = "p", model = "m"))
+
+        assertEquals(4L, chat.revision)
+        assertEquals(3L, chat.executionGeneration)
+    }
+
+    @Test
     fun reasoningFastYoloParams() = test { peer, chat ->
         // Each answer differs from what was asked wherever it can, so the options must come from the answer.
         peer.on("config.set", """{"key":"reasoning","value":"medium"}""")

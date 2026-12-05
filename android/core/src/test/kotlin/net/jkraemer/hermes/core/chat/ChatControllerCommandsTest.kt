@@ -12,6 +12,7 @@ import net.jkraemer.hermes.core.commands.parseSlashCommand
 import net.jkraemer.hermes.core.commands.runCommand
 import net.jkraemer.hermes.core.options.ModelRef
 import net.jkraemer.hermes.core.options.RecordingModelDefaults
+import net.jkraemer.hermes.core.options.runModelCommand
 import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcException
 import org.junit.Assert.assertEquals
@@ -151,7 +152,26 @@ class ChatControllerCommandsTest {
 
         assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
         assertTrue("confirm_expensive_model" !in defaults.bodies.single())
-        assertEquals(listOf(ChatItem.Notice("Model: m from the next message")), chat.items())
+        assertEquals(listOf(ChatItem.Notice("Model: m from the next message"), ChatItem.Notice("Default model: m")), chat.items())
+    }
+
+    @Test
+    fun aConfirmedDeferredGlobalPickSkipsThePriceCheck() = test { peer, chat ->
+        peer.on("session.mutate", """{"status":"deferred","model":"m","revision":1,"execution_generation":0}""")
+
+        chat.runModelCommand("m --provider p --global", defaults.defaults, confirm = "tok")
+
+        assertEquals(listOf(ModelRef(provider = "p", model = "m")), defaults.mains())
+        assertEquals(JsonPrimitive(true), defaults.bodies.single()["confirm_expensive_model"])
+    }
+
+    @Test
+    fun aConfirmedPickShowsItsNoticeOnce() = test { peer, chat ->
+        peer.on("session.mutate", """{"revision":1,"execution_generation":0,"model":"m","provider":"p"}""")
+
+        chat.runModelCommand("m", defaults.defaults, confirm = "tok")
+
+        assertEquals(listOf(ChatItem.Notice("Model: m (session)")), chat.items())
     }
 
     @Test
