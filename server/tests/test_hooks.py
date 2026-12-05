@@ -131,7 +131,7 @@ def test_other_human_input_requests_are_not_pushed(env, kind, surface):
 def test_resolved_pushes_for_a_pushed_request(env):
     build, _, sender = env
     hooks = build()
-    hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", platform="tui", prompt="ls")
+    hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", prompt="ls")
     hooks["on_human_input_resolved"](request_id="r1", outcome="approved")
     assert sender.sent()[-1] == {"v": 1, "type": "resolved", "session_id": "s1", "request_id": "r1"}
 
@@ -146,7 +146,7 @@ def test_hooks_ignore_unknown_kwargs(env):
     build, _, sender = env
     hooks = build(CRON)
     hooks["post_llm_call"](session_id="s1", assistant_response="hi", platform="cron", model="m", future_kwarg=1)
-    hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", platform="tui", prompt="p", future_kwarg=1)
+    hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", prompt="p", future_kwarg=1)
     hooks["on_human_input_resolved"](request_id="r1", future_kwarg=1)
     assert [e["type"] for e in sender.sent()] == ["cron", "approval", "resolved"]
 
@@ -160,7 +160,7 @@ def test_store_failure_is_logged_without_content_and_never_raised(caplog):
     hooks = load_plugin().make_hooks(ctx, BrokenStore, sender)
     with caplog.at_level(logging.WARNING, logger="hermes-app"):
         hooks["post_llm_call"](session_id="s1", assistant_response="secret-text", platform="tui")
-        hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", platform="tui", prompt="secret-text")
+        hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", prompt="secret-text")
     assert "RuntimeError" in caplog.text
     assert "secret-text" not in caplog.text
     assert [e["type"] for e in sender.sent()] == ["approval"]
@@ -201,5 +201,5 @@ def test_approval_is_pushed_even_when_remembering_the_request_fails(caplog):
     sender = FakeSender()
     hooks = load_plugin().make_hooks(FakeCtx(), lambda: RememberFails(), sender)
     with caplog.at_level(logging.WARNING):
-        hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", platform="tui", prompt="ls")
+        hooks["on_human_input_request"](kind="approval", request_id="r1", session_id="s1", prompt="ls")
     assert [e["type"] for e in sender.sent()] == ["approval"]
