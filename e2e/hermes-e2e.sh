@@ -148,14 +148,14 @@ start_container() {
     "$IMAGE" gateway run > /dev/null
 }
 
-wait_for_dashboard() {
+wait_for_gateway() {
   local url="http://127.0.0.1:$PORT/api/auth/providers"
   for _ in $(seq 1 180); do
     container_running || die "container exited, see: podman logs $CONTAINER"
     if curl -fsS -o /dev/null "$url" 2>/dev/null; then return; fi
     sleep 1
   done
-  die "dashboard did not answer $url within 180 s"
+  die "gateway did not answer $url within 180 s"
 }
 
 up() {
@@ -173,7 +173,7 @@ up() {
   start_ntfy
   wait_for_ntfy
   start_container
-  wait_for_dashboard
+  wait_for_gateway
   add_model_key
   write_env_file
   echo "hermes e2e up; environment in $ENV_FILE"

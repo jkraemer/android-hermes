@@ -52,7 +52,7 @@ private data class RunRow(
 @Serializable
 private data class RunsResponse(val runs: List<RunRow>)
 
-/** Hermes' scheduled jobs and their runs. [client] must carry the dashboard session cookies. */
+/** Hermes' scheduled jobs and their runs. [client] must carry the login's session cookies. */
 class CronApi(private val baseUrl: HttpUrl, private val client: OkHttpClient) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 

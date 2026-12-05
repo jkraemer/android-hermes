@@ -22,7 +22,7 @@ import java.time.Instant
 
 private val NOW = Instant.parse("2026-01-01T00:00:00Z")
 
-private const val SESSION = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[],
+private const val SESSION = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[],
     "info":{"model":"a","provider":"p","reasoning_effort":"","fast":false,"yolo":false}}"""
 
 private val CATALOG = commandCatalogFrom(

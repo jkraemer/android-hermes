@@ -46,7 +46,7 @@ private val SONNET = ModelRef("openrouter", "anthropic/claude-sonnet-5")
 private val GONE = ModelRef("openrouter", "retired/model")
 
 private fun resumeWith(info: String?, running: Boolean = false) =
-    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":$running,"open_requests":[]${info?.let { ""","info":$it""" }.orEmpty()}}"""
+    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":$running,"prompts":[]${info?.let { ""","info":$it""" }.orEmpty()}}"""
 
 private fun info(
     reasoning: String = "high",

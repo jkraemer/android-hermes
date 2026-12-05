@@ -106,9 +106,9 @@ private class NtfyInbox {
 /**
  * Pushes from the hermes-app plugin in the e2e Hermes, through the local ntfy, decrypted as the phone would.
  *
- * A pushed approval or question carries the id Hermes gives the human-input request, not the id of the dashboard
- * protocol's request behind the chat's card; the two are made independently. The resolved push carries the same
- * id as the push it settles.
+ * A pushed approval or question carries the id Hermes gives the human-input request in the plugin's hook, which the
+ * chat's card, answered by its prompt id, does not know; the two are not compared. The resolved push carries the
+ * same id as the push it settles.
  */
 class PushE2eTest {
     @get:Rule

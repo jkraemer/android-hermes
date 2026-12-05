@@ -178,7 +178,7 @@ class ChatViewModelTest {
 
     @Test
     fun aChatOpenedWithoutOpenRequestsClearsThePushedSessionOnceOpen() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[]}"""
         pushed.add("stored1", "r1", NOW.plusSeconds(300))
         val gate = CompletableDeferred<Unit>()
         peer.openGate = gate
@@ -192,7 +192,7 @@ class ChatViewModelTest {
 
     @Test
     fun aChatWithoutAnOpenCardTakesItsSessionOutOfNeedsAnswerAndThePushStore() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[]}"""
         needsAnswer.value = setOf("stored1", "other")
         pushed.add("stored1", "r1", NOW.plusSeconds(300))
         pushed.add("other", "r2", NOW.plusSeconds(300))
@@ -217,7 +217,7 @@ class ChatViewModelTest {
 
     @Test
     fun theSessionOnScreenIsTheOneOfTheVisibleChat() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[]}"""
         val chat = viewModel()
         settle()
         assertNull(visibleSession.value)
@@ -238,7 +238,7 @@ class ChatViewModelTest {
 
     @Test
     fun aReplyCompletedWhileNotVisibleIsMarkedSeenOnceVisible() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         val chat = viewModel()
         settle()
         assertFalse(seenStore.lastOpened().containsKey("stored1"))
@@ -250,7 +250,7 @@ class ChatViewModelTest {
 
     @Test
     fun aReplyCompletingInTheBackgroundIsNotMarkedSeen() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         val chat = viewModel()
         chat.setVisible(true)
         settle()
@@ -266,7 +266,7 @@ class ChatViewModelTest {
     @Test
     fun finishedRepliesAreParsedOnceAndKeptForTheChat() {
         peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[
-            {"role":"user","text":"hi"},{"role":"assistant","text":"# Hello\n\nThere."}],"running":false,"open_requests":[]}"""
+            {"role":"user","text":"hi"},{"role":"assistant","text":"# Hello\n\nThere."}],"running":false,"prompts":[]}"""
         val chat = viewModel()
         settleUntil { chat.parsedReplies.value.isNotEmpty() }
         val parsed = chat.parsedReplies.value.getValue("# Hello\n\nThere.")
@@ -280,7 +280,7 @@ class ChatViewModelTest {
 
     @Test
     fun aStreamingReplyIsParsedOnlyOnceItIsFinished() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         val chat = viewModel()
         settle()
         peer.event("message.delta", """{"text":"Hel"}""")
@@ -560,7 +560,7 @@ class ChatViewModelTest {
 
     @Test
     fun aDeferredSwitchIsNoLongerNotedOnceTheNextTurnStarts() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         peer.results["session.mutate"] = """{"status":"deferred","model":"${flash.model}","revision":0,"execution_generation":0}"""
         val chat = viewModel()
         settleUntil { chat.chat.value.running }

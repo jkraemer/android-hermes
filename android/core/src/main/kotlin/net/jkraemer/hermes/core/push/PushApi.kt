@@ -13,7 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/** The dashboard has no hermes-app plugin routes: the plugin is not installed or not enabled. */
+/** Hermes serves no hermes-app plugin routes: the plugin is not installed or not enabled. */
 class PluginMissingException : Exception("The hermes-app plugin is not installed on the Hermes server")
 
 /** The plugin has no subscription to push to. */
@@ -22,7 +22,7 @@ class NotSubscribedException : Exception("The hermes-app plugin has no push subs
 @Serializable
 private data class SubscriptionBody(val endpoint: String, val p256dh: String, val auth: String)
 
-/** The hermes-app plugin's push routes. [client] must carry the dashboard session cookies. */
+/** The hermes-app plugin's push routes. [client] must carry the login's session cookies. */
 class PushApi(private val baseUrl: HttpUrl, private val client: OkHttpClient) {
     /** Makes the plugin push to [endpoint], encrypted for the keys [p256dh] and [auth], replacing any earlier subscription. */
     suspend fun subscribe(endpoint: String, p256dh: String, auth: String) {

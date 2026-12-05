@@ -82,7 +82,7 @@ private data class MessageRow(
 @Serializable
 private data class MessagesResponse(val messages: List<MessageRow>)
 
-/** Session list, search and sidebar updates. [client] must carry the dashboard session cookies. */
+/** Session list, search and sidebar updates. [client] must carry the login's session cookies. */
 class SessionsApi(private val baseUrl: HttpUrl, private val client: OkHttpClient) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val jsonMediaType = "application/json".toMediaType()

@@ -23,15 +23,6 @@ class RpcFrameTest {
     }
 
     @Test
-    fun anErrorKeepsItsReason() {
-        val frame = parseFrame(
-            """{"jsonrpc":"2.0","id":9,"error":{"code":4090,"message":"This chat is open elsewhere.","data":{"reason":"SESSION_NOT_OWNED"}}}""",
-        )
-        val data = buildJsonObject { put("reason", "SESSION_NOT_OWNED") }
-        assertEquals(RpcFrame.Response(9, null, RpcError(4090, "This chat is open elsewhere.", reason = "SESSION_NOT_OWNED", data = data)), frame)
-    }
-
-    @Test
     fun errorKeepsItsData() {
         val frame = parseFrame(
             """{"jsonrpc":"2.0","id":11,"error":{"code":4001,"message":"stale","data":{"reason":"revision_conflict","revision":1,"execution_generation":1}}}""",
@@ -88,7 +79,7 @@ class RpcFrameTest {
     @Test
     fun blankSessionIdOfGlobalEventParsesAsNull() {
         val frame = parseFrame(
-            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.cancelled","session_id":"","payload":{"request_ids":["r1"]}}}""",
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","session_id":"","payload":{}}}""",
         ) as RpcFrame.Event
 
         assertNull(frame.sessionId)

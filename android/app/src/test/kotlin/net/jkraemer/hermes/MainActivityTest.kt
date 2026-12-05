@@ -73,7 +73,7 @@ class MainActivityTest {
             val stored = params["session_id"]?.jsonPrimitive?.content ?: "new-${rpcCalls.size}"
             val result = when (method) {
                 "session.resume", "session.create" ->
-                    """{"session_id":"live-$stored","stored_session_id":"$stored","messages":$transcript,"running":false,"open_requests":[]}"""
+                    """{"session_id":"live-$stored","stored_session_id":"$stored","messages":$transcript,"running":false,"prompts":[]}"""
                 else -> "{}"
             }
             webSocket.send("""{"jsonrpc":"2.0","id":${frame.getValue("id")},"result":$result}""" + "\n")

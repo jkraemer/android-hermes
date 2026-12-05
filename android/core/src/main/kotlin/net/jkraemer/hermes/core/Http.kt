@@ -5,7 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Runs [request] against the dashboard and returns the response body. 401 and 403 mean the login is gone
+ * Runs [request] against Hermes and returns the response body. 401 and 403 mean the login is gone
  * ([NotLoggedInException]); any other failure status throws [IllegalStateException], unless [onFailure] throws
  * something more specific for it first. The response is always closed, so its connection goes back to the pool.
  */

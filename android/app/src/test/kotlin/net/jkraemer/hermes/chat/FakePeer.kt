@@ -37,7 +37,7 @@ internal class FakePeer : RpcPeer {
     val results = mutableMapOf<String, String>()
     /** When set, loading the command catalogue waits for it. */
     var catalogGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-    var resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[]}"""
+    var resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[]}"""
 
     override suspend fun call(method: String, params: JsonObject, timeoutMs: Long): JsonElement {
         calls += method to params

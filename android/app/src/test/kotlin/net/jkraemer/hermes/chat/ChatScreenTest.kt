@@ -39,7 +39,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.RpcPeer
 import net.jkraemer.hermes.core.rpc.ConnectionState
-import net.jkraemer.hermes.core.rpc.RpcError
 import net.jkraemer.hermes.core.rpc.RpcFrame
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
@@ -117,7 +116,7 @@ class ChatScreenTest {
 
     private val promptTranscript = """{"session_id":"live1","stored_session_id":"stored1","messages":[
         {"role":"user","text":"/attention-check"},{"role":"assistant","text":"All quiet."},{"role":"user","text":"thanks"}
-        ],"running":false,"open_requests":[]}"""
+        ],"running":false,"prompts":[]}"""
 
     private fun reply(n: Int) = (1..6).joinToString("\n\n") { "Reply $n paragraph $it says something **useful** about the question, long enough to wrap over several lines on a phone screen." }
 
@@ -130,7 +129,7 @@ class ChatScreenTest {
             }
             if (lastReply != null) add(buildJsonObject { put("role", "assistant"); put("text", lastReply) })
         }
-        return """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"open_requests":[]}"""
+        return """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"prompts":[]}"""
     }
 
     private fun showLongChat(pairs: Int, restoration: StateRestorationTester? = null) {
@@ -327,7 +326,7 @@ class ChatScreenTest {
 
     @Test
     fun aReplyStaysRenderedAsItFinishesStreaming() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         show()
         waitUntilOpen()
         val text = buildJsonObject { put("text", "Some **bold** words.\n\nA second paragraph.") }.toString()
@@ -353,7 +352,7 @@ class ChatScreenTest {
         {"role":"assistant","text":"Two new mails."},
         {"role":"user","text":"thanks"},
         {"role":"assistant","text":"You're welcome."}
-        ],"running":false,"open_requests":[]}"""
+        ],"running":false,"prompts":[]}"""
 
     @Test
     fun cronChatCollapsesTheJobPromptAndExpandsItOnTap() {
@@ -421,7 +420,7 @@ class ChatScreenTest {
 
     @Test
     fun toolLineCollapsesAndExpands() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         show()
         waitUntilOpen()
         peer.event("tool.start", """{"tool_id":"t1","name":"terminal"}""")
@@ -446,7 +445,7 @@ class ChatScreenTest {
 
     @Test
     fun stopShownWhileRunning() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         show()
 
         compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription("Stop")).fetchSemanticsNodes().isNotEmpty() }
@@ -577,7 +576,7 @@ class ChatScreenTest {
 
     @Test
     fun openingAndFinishingAReplyMarksTheSessionSeen() {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":true,"prompts":[]}"""
         show()
         compose.waitUntil(10_000) { seenStore.lastOpened()["stored1"] == NOW }
     }
@@ -591,20 +590,6 @@ class ChatScreenTest {
         compose.onNodeWithContentDescription("Send").performClick()
 
         waitForText("Couldn't send: socket closed")
-    }
-
-    @Test
-    fun aSendRefusedBecauseATerminalOwnsTheChatSaysSoPlainly() {
-        val sentence = "This chat is open in another Hermes window/terminal. Use it there, or start a new chat here."
-        peer.refusing = setOf("prompt.submit")
-        peer.refusal = RpcError(4090, "$sentence\nDetails: session stored1 opened by cli 0m ago.", reason = "SESSION_NOT_OWNED")
-        show()
-        waitUntilOpen()
-        compose.onNodeWithTag("composer").performTextInput("hello")
-        compose.onNodeWithContentDescription("Send").performClick()
-
-        waitForText("Couldn't send: $sentence")
-        compose.onAllNodes(hasText("Details:", substring = true)).assertCountEquals(0)
     }
 
     @Test
@@ -724,7 +709,7 @@ class ChatScreenTest {
     private fun SemanticsNodeInteraction.bounds(): Rect = fetchSemanticsNode().boundsInRoot
 
     private fun showOpenChat(running: Boolean = false) {
-        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":$running,"open_requests":[]}"""
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":$running,"prompts":[]}"""
         show()
         waitUntilOpen()
         compose.waitForIdle()

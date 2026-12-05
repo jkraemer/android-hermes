@@ -30,7 +30,6 @@ import net.jkraemer.hermes.core.options.sessionOptionsFrom
 import net.jkraemer.hermes.core.rpc.RpcException
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcFrame
-import net.jkraemer.hermes.core.rpc.userMessage
 import java.time.Instant
 import java.util.UUID
 
@@ -189,7 +188,7 @@ class ChatController(
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            feed(ChatInput.SendFailed(row, e.userMessage() ?: "Sending failed"))
+            feed(ChatInput.SendFailed(row, e.message ?: "Sending failed"))
             throw e
         }
     }

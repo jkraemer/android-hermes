@@ -24,7 +24,7 @@ private val NOW = Instant.parse("2026-01-01T00:00:00Z")
 private const val INFO = """{"model":"a","provider":"p","reasoning_effort":"","fast":false,"yolo":false}"""
 
 private fun resume(info: String = INFO) =
-    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"open_requests":[],"info":$info}"""
+    """{"session_id":"live1","stored_session_id":"stored1","messages":[],"running":false,"prompts":[],"info":$info}"""
 
 private val BASE = SessionOptions("a", "p", "", fast = false, yolo = false)
 

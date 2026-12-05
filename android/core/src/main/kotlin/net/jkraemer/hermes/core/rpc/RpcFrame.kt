@@ -9,22 +9,12 @@ import kotlinx.serialization.json.longOrNull
 import net.jkraemer.hermes.core.json.text
 
 /**
- * [reason] is the machine-readable cause Hermes sends in the error's `data`, such as `SESSION_NOT_OWNED`; [data] is
+ * [reason] is the machine-readable cause Hermes sends in the error's `data`, such as `revision_conflict`; [data] is
  * that object whole, as some refusals carry more (a revision conflict, the session's current fences).
  */
 data class RpcError(val code: Int, val message: String, val reason: String? = null, val data: JsonObject? = null)
 
 class RpcException(val error: RpcError) : Exception(error.message)
-
-/** Hermes' reason for a request refused because another Hermes process (a terminal, Desktop) owns the chat. */
-const val SESSION_NOT_OWNED = "SESSION_NOT_OWNED"
-
-/**
- * What to tell the user about this failure. For an ownership refusal that is the first line of Hermes' message,
- * its plain sentence; the second line holds details for logs (process, surface). Anything else keeps its message.
- */
-fun Throwable.userMessage(): String? =
-    if (this is RpcException && error.reason == SESSION_NOT_OWNED) error.message.lineSequence().first() else message
 
 sealed interface RpcFrame {
     data class Response(val id: Long, val result: JsonElement?, val error: RpcError?) : RpcFrame
