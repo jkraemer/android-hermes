@@ -81,8 +81,8 @@ class ChatController(
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
-    // Every state change happens under [lock]. While a resync waits for its snapshot, live events
-    // are held back, as the snapshot replaces the chat they would be applied to.
+    // Every state change happens under [lock]. While an open or resync waits for its snapshot, live
+    // events are held back, as the snapshot replaces the chat they would be applied to.
     private val lock = Any()
     private var heldEvents: MutableList<ChatInput.Event>? = null
 
@@ -145,12 +145,30 @@ class ChatController(
         }
     }
 
-    suspend fun open(storedSessionId: String) {
-        adopt(peer.call("session.resume", buildJsonObject { put("session_id", storedSessionId) }).jsonObject, storedSessionId)
-    }
+    suspend fun open(storedSessionId: String) = attach(storedSessionId) { resume(storedSessionId) }
 
-    suspend fun startNew() {
-        adopt(peer.call("session.create", buildJsonObject { put("source", APP_SURFACE) }).jsonObject, null)
+    suspend fun startNew() = attach(requestedStoredId = null) { peer.call("session.create", buildJsonObject { put("source", APP_SURFACE) }) }
+
+    private suspend fun resume(storedSessionId: String) = peer.call("session.resume", buildJsonObject { put("session_id", storedSessionId) })
+
+    /**
+     * Attaches the chat to the session [request] answers with, a `session.resume` / `session.create` result. Hermes
+     * attaches this client before it answers, so live events can arrive ahead of the answer: they are held and applied
+     * after it, those its snapshot already contains being dropped by their sequence number. A failed request discards
+     * them, as the chat they would apply to was not attached.
+     */
+    private suspend fun attach(requestedStoredId: String?, request: suspend () -> JsonElement) {
+        synchronized(lock) { heldEvents = mutableListOf() }
+        var attached = false
+        try {
+            adopt(request().jsonObject, requestedStoredId)
+            attached = true
+        } finally {
+            synchronized(lock) {
+                val held = heldEvents.also { heldEvents = null }
+                if (attached) held?.forEach(::apply)
+            }
+        }
     }
 
     suspend fun send(text: String) = submit(text)
@@ -399,28 +417,18 @@ class ChatController(
         synchronized(lock) {
             if (_state.value.liveSessionId == null) return
             stored = _state.value.storedSessionId ?: return
-            heldEvents = mutableListOf()
         }
-        var complete = false
+        // An unfinished resync discards what it held: the chat it would apply to is out of date.
         try {
-            try {
-                open(stored)
-                log.log("resync: resumed")
-                complete = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: RpcException) {
-                log.log("resync: resume refused (${e.error.code} ${e.error.message})")
-            } catch (e: Exception) {
-                // Dropped again or an unusable answer; the next return to Ready resumes again.
-                log.log("resync: incomplete (${e.javaClass.simpleName})")
-            }
-        } finally {
-            // An unfinished resync discards what it held: the chat it would apply to is out of date.
-            synchronized(lock) {
-                val held = heldEvents.also { heldEvents = null }
-                if (complete) held?.forEach(::apply)
-            }
+            open(stored)
+            log.log("resync: resumed")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RpcException) {
+            log.log("resync: resume refused (${e.error.code} ${e.error.message})")
+        } catch (e: Exception) {
+            // Dropped again or an unusable answer; the next return to Ready resumes again.
+            log.log("resync: incomplete (${e.javaClass.simpleName})")
         }
     }
 

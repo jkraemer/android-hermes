@@ -482,6 +482,53 @@ class ChatControllerTest {
         assertEquals(41, chat.state.value.lastSeq)
     }
 
+    /** Hermes attaches the client before it answers, so events after its snapshot can arrive ahead of the answer. */
+    @Test fun eventsDuringTheOpenApplyOnceAfterIt() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        peer.on("session.resume") {
+            release.await()
+            Json.parseToJsonElement(resumeResult("""[{"role":"assistant","text":"a"}]""", extra = ""","last_sequence":40""", running = true))
+        }
+
+        val opening = launch { chat.open("stored1") }
+        peer.event("message.delta", """{"text":"b"}""", seq = 41)
+        peer.event("message.delta", """{"text":"stale"}""", seq = 39)
+        release.complete(Unit)
+        opening.join()
+
+        assertEquals(
+            listOf<ChatItem>(ChatItem.Assistant("a", streaming = false), ChatItem.Assistant("b", streaming = true)),
+            chat.state.value.items,
+        )
+        assertEquals(41, chat.state.value.lastSeq)
+    }
+
+    @Test fun eventsDuringTheCreateApplyAfterIt() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        peer.on("session.create") { release.await(); Json.parseToJsonElement(resumeResult()) }
+
+        val starting = launch { chat.startNew() }
+        peer.event("session.info", """{"model":"m","provider":"p"}""", seq = 1)
+        release.complete(Unit)
+        starting.join()
+
+        assertEquals("m", chat.state.value.options?.model)
+    }
+
+    @Test fun aFailedOpenDropsWhatArrivedMeanwhile() = test { peer, chat ->
+        val release = CompletableDeferred<Unit>()
+        peer.on("session.resume") { release.await(); throw IOException("dropped") }
+
+        val opening = launch { runCatching { chat.open("stored1") } }
+        peer.event("message.delta", """{"text":"b"}""", seq = 1)
+        release.complete(Unit)
+        opening.join()
+        peer.on("session.resume", resumeResult())
+        chat.open("stored1")
+
+        assertTrue(chat.state.value.items.isEmpty())
+    }
+
     @Test fun aFailedResumeKeepsTheChatAndDropsWhatArrivedMeanwhile() = test { peer, chat ->
         peer.on("session.create", resumeResult("""[{"role":"assistant","text":"a"}]"""))
         chat.startNew()
