@@ -27,8 +27,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -41,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.drop
 import net.jkraemer.hermes.core.commands.CommandCatalog
 import net.jkraemer.hermes.sessions.pathIcon
 
@@ -49,6 +52,8 @@ import net.jkraemer.hermes.sessions.pathIcon
  * it is a card with the field above a row of actions, whose start has the commands button and then [leading]. A text
  * that starts with a slash and has no space yet lists the matching [commands] above the composer; [onMenuOpened]
  * says that list was asked for ([slashMenu] false: this composer has no commands, so no button either), [prefill] is text to put into the field, which [onPrefillShown] acknowledges.
+ * The field starts with [draft], and [onDraftChange] hears its text after every change, sending included, so that
+ * whoever keeps the draft keeps it current.
  */
 @Composable
 internal fun Composer(
@@ -66,8 +71,13 @@ internal fun Composer(
     /** Reports the height in pixels of the card or pill alone: the commands menu overlays what lies above and is not part of it. */
     onBoxHeightChanged: (Int) -> Unit = {},
     leading: @Composable RowScope.() -> Unit = {},
+    draft: String = "",
+    onDraftChange: (String) -> Unit = {},
 ) {
-    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    val draftChanged by rememberUpdatedState(onDraftChange)
+    // The text it starts with is the draft already; only what changes after is reported.
+    LaunchedEffect(Unit) { snapshotFlow { text.text }.drop(1).collect { draftChanged(it) } }
     var focused by remember { mutableStateOf(false) }
     // Closing the keyboard (back, or its hide key) leaves the field focused; let go of the focus
     // then, so an empty composer folds back into its one-row pill.
