@@ -33,6 +33,7 @@ import net.jkraemer.hermes.core.timeline.TimelineItem
 import net.jkraemer.hermes.core.timeline.buildDrawerEntries
 import net.jkraemer.hermes.core.timeline.buildTimeline
 import net.jkraemer.hermes.core.timeline.isListed
+import net.jkraemer.hermes.settings.DraftKey
 import net.jkraemer.hermes.settings.SeenStore
 import java.io.IOException
 import java.time.Clock
@@ -67,6 +68,8 @@ data class SessionListState(
     val query: String = "",
     val error: SessionListError? = null,
     val needsLogin: Boolean = false,
+    /** What holds a draft: chats and cron jobs' reply boxes. */
+    val drafts: Set<DraftKey> = emptySet(),
 )
 
 private data class Loaded(
@@ -83,7 +86,7 @@ private data class Loaded(
 )
 
 /**
- * [needsAnswer] holds the stored ids of sessions waiting for the user. [clock] decides which
+ * [needsAnswer] holds the stored ids of sessions waiting for the user, [drafts] the unsent texts. [clock] decides which
  * day counts as today. Loading the list also archives old cron runs, at most once a day, and
  * reports what fails at that to [log].
  */
@@ -93,6 +96,7 @@ class SessionListViewModel(
     private val seen: SeenStore,
     private val clock: Clock = Clock.systemDefaultZone(),
     private val log: HermesLog = HermesLog.None,
+    drafts: StateFlow<Map<DraftKey, String>> = MutableStateFlow(emptyMap()),
 ) : ViewModel() {
     private val loaded = MutableStateFlow(Loaded())
     private var loadJob: Job? = null
@@ -102,7 +106,7 @@ class SessionListViewModel(
     /** Each job's summary by its id, with the job's last run time it was made for. */
     private val summaries = mutableMapOf<String, Pair<Instant?, CronJobSummary>>()
 
-    val state: StateFlow<SessionListState> = combine(loaded, needsAnswer) { loaded, needsAnswer ->
+    val state: StateFlow<SessionListState> = combine(loaded, needsAnswer, drafts) { loaded, needsAnswer, drafts ->
         val lastOpened = seen.lastOpened()
         SessionListState(
             items = buildTimeline(loaded.sessions, loaded.jobs, clock.instant(), clock.zone, lastOpened, seen.baseline, needsAnswer),
@@ -113,6 +117,7 @@ class SessionListViewModel(
             query = loaded.query,
             error = loaded.error,
             needsLogin = loaded.needsLogin,
+            drafts = drafts.keys,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SessionListState())
 

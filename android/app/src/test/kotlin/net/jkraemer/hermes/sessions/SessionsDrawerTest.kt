@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.ui.test.SemanticsMatcher
+import net.jkraemer.hermes.settings.DraftKey
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,6 +35,7 @@ class SessionsDrawerTest {
     @get:Rule val compose = createComposeRule()
 
     private val source = FakeSource()
+    private val drafts = MutableStateFlow(emptyMap<DraftKey, String>())
     private val searches = mutableListOf<Unit>()
     private val newChats = mutableListOf<Unit>()
     private val viewAlls = mutableListOf<Unit>()
@@ -47,12 +50,14 @@ class SessionsDrawerTest {
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         val viewModel = SessionListViewModel(
             source, MutableStateFlow(emptySet()), SeenStore(prefs) { NOW.minusSeconds(86_400) }, Clock.fixed(NOW, ZoneOffset.UTC),
+            drafts = drafts,
         )
         compose.setContent {
             MaterialTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 SessionsDrawerContent(
                     state.drawer,
+                    drafts = state.drafts,
                     onSearch = { searches += Unit },
                     onNewChat = { newChats += Unit },
                     onOpenChat = { id, title, cron ->
@@ -176,6 +181,52 @@ class SessionsDrawerTest {
         compose.onNodeWithText("Scheduled").performClick()
         compose.waitForIdle()
         compose.onAllNodes(hasText("Nightly")).assertCountEquals(0)
+    }
+
+    private fun markers(matcher: SemanticsMatcher = hasTestTag("draft-marker")) =
+        compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** How many draft markers are on the same line as [title], after it. */
+    private fun markersBeside(title: String): Int {
+        val text = compose.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        return compose.onAllNodes(hasTestTag("draft-marker"), useUnmergedTree = true).fetchSemanticsNodes().count {
+            val marker = it.boundsInRoot
+            marker.left >= text.right && marker.top < text.bottom && marker.bottom > text.top
+        }
+    }
+
+    @Test
+    fun drawerRowsShowThePencil() {
+        drafts.value = mapOf(DraftKey.Chat("a") to "x", DraftKey.JobReply("Nightly") to "y")
+        jobs("Nightly" to 2L)
+        show(listOf(session("a", title = "Chat title", lastActive = NOW.minusSeconds(86_400 * 2)), session("b", title = "Other")))
+        waitForText("Chat title")
+        expandScheduled()
+        waitForText("Nightly")
+
+        assertEquals(2, markers())
+        assertEquals(1, markersBeside("Chat title"))
+        assertEquals(1, markersBeside("Nightly"))
+        assertEquals(0, markersBeside("Other"))
+    }
+
+    @Test
+    fun theCollapsedScheduledHeadingShowsThePencilWhenAJobHasADraft() {
+        drafts.value = mapOf(DraftKey.JobReply("Nightly") to "y")
+        jobs("Nightly" to 2L)
+        show(listOf(session("a", title = "Chat title")))
+        waitForText("Scheduled")
+        waitForText("Chat title")
+        val onHeading = hasTestTag("draft-marker") and hasAnyAncestor(hasTestTag("scheduled-heading"))
+        assertEquals(1, markers(onHeading))
+        assertEquals(1, markers())
+
+        expandScheduled()
+        waitForText("Nightly")
+
+        // Expanded, the pencil moves from the heading to the job.
+        assertEquals(0, markers(onHeading))
+        assertEquals(1, markers())
     }
 
     @Test

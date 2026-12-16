@@ -35,6 +35,7 @@ import net.jkraemer.hermes.core.sessions.SessionPage
 import net.jkraemer.hermes.core.sessions.SessionSummary
 import net.jkraemer.hermes.core.sessions.Snippet
 import net.jkraemer.hermes.core.timeline.TimelineItem
+import net.jkraemer.hermes.settings.DraftKey
 import net.jkraemer.hermes.settings.SeenStore
 import net.jkraemer.hermes.core.cron.CronJob
 import net.jkraemer.hermes.core.cron.CronRun
@@ -179,6 +180,7 @@ class SessionListScreenTest {
 
     private val source = FakeSource()
     private val needsAnswer = MutableStateFlow(emptySet<String>())
+    private val drafts = MutableStateFlow(emptyMap<DraftKey, String>())
     private val opened = mutableListOf<Pair<String?, String?>>()
     private val openedCron = mutableListOf<Boolean>()
     private val openedJobs = mutableListOf<Pair<String, String>>()
@@ -198,7 +200,7 @@ class SessionListScreenTest {
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         seen = SeenStore(prefs) { NOW.minusSeconds(86_400) }
         val clock = Clock.fixed(NOW, ZoneOffset.UTC)
-        viewModel = SessionListViewModel(source, needsAnswer, seen, clock)
+        viewModel = SessionListViewModel(source, needsAnswer, seen, clock, drafts = drafts)
         compose.setContent {
             MaterialTheme {
                 SessionListScreen(
@@ -337,6 +339,64 @@ class SessionListScreenTest {
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         assertTrue("dot $dot is not after the title $title", dot.left >= title.right)
         assertTrue("dot $dot is not at the right end of $root", root.right - dot.right < 48f * 3)
+    }
+
+    private fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    private fun markers() = compose.onAllNodes(hasTestTag("draft-marker"), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** Whether the draft marker is on the same line as [title]. */
+    private fun markerBeside(title: String): Boolean {
+        val text = compose.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val marker = bounds("draft-marker")
+        return marker.left >= text.right && marker.top < text.bottom + 24f && marker.bottom > text.top - 24f
+    }
+
+    @Test
+    fun aChatWithADraftShowsThePencil() {
+        drafts.value = mapOf(DraftKey.Chat("b") to "half a thought")
+        show(session("a", title = "Sourdough"), session("b", title = "Baking", lastActive = NOW.minusSeconds(2 * 86_400)))
+        waitForText("Baking")
+
+        assertEquals(1, markers())
+        assertTrue(markerBeside("Baking"))
+    }
+
+    @Test
+    fun anUnreadChatWithADraftShowsThePencilAndTheDot() {
+        drafts.value = mapOf(DraftKey.Chat("a") to "half a thought")
+        show(session("a", title = "Sourdough"))
+        waitForText("Sourdough")
+
+        val marker = bounds("draft-marker")
+        val dot = bounds("unread-dot")
+        assertTrue("pencil $marker is not left of the dot $dot", marker.right <= dot.left)
+        assertTrue(markerBeside("Sourdough"))
+    }
+
+    @Test
+    fun aJobWithAReplyDraftShowsThePencil() {
+        drafts.value = mapOf(DraftKey.JobReply("morning") to "thanks")
+        oneJob()
+        show()
+        waitForText("Morning briefing")
+
+        assertEquals(1, markers())
+        assertTrue(markerBeside("Morning briefing"))
+    }
+
+    @Test
+    fun thePencilFollowsTheDraftWithoutARefresh() {
+        show(session("b", title = "Baking", lastActive = NOW.minusSeconds(2 * 86_400)))
+        waitForText("Baking")
+        val loads = source.listCalls.size
+
+        drafts.value = mapOf(DraftKey.Chat("b") to "x")
+        compose.waitUntil(10_000) { markers() == 1 }
+        drafts.value = emptyMap()
+        compose.waitUntil(10_000) { markers() == 0 }
+
+        assertEquals(loads, source.listCalls.size)
     }
 
     @Test

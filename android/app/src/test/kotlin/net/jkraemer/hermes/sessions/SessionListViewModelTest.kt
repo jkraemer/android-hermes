@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import net.jkraemer.hermes.core.HermesLog
+import kotlinx.coroutines.flow.StateFlow
+import net.jkraemer.hermes.settings.DraftKey
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -34,8 +36,20 @@ class SessionListViewModelTest {
         seen = SeenStore(prefs) { daysAgo(30) }
     }
 
-    private fun viewModel(now: Instant = NOW) =
-        SessionListViewModel(source, MutableStateFlow(emptySet()), seen, Clock.fixed(now, ZoneOffset.UTC), log = { logged += it })
+    private fun viewModel(now: Instant = NOW, drafts: StateFlow<Map<DraftKey, String>> = MutableStateFlow(emptyMap())) =
+        SessionListViewModel(source, MutableStateFlow(emptySet()), seen, Clock.fixed(now, ZoneOffset.UTC), log = { logged += it }, drafts = drafts)
+
+    @Test
+    fun theStateNamesTheDraftsAsTheyChange() {
+        val drafts = MutableStateFlow(emptyMap<DraftKey, String>())
+        val model = viewModel(drafts = drafts)
+
+        drafts.value = mapOf(DraftKey.Chat("a") to "x", DraftKey.JobReply("j1") to "y")
+        settleUntil { model.state.value.drafts == setOf(DraftKey.Chat("a"), DraftKey.JobReply("j1")) }
+
+        drafts.value = emptyMap()
+        settleUntil { model.state.value.drafts.isEmpty() }
+    }
 
     /** Lets the view model's coroutines, which run on the main looper, catch up with the IO they wait for. */
     private fun settleUntil(done: () -> Boolean) {

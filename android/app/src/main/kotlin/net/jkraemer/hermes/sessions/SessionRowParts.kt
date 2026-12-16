@@ -2,8 +2,12 @@ package net.jkraemer.hermes.sessions
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -57,4 +61,28 @@ fun JobIcon(size: Dp = 24.dp) {
 @Composable
 fun UnreadDot() {
     Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape).testTag("unread-dot"))
+}
+
+/** The pencil of a chat or job that holds a draft. */
+@Composable
+fun DraftMarker() {
+    Icon(
+        Icons.Filled.Edit,
+        contentDescription = "Draft",
+        Modifier.size(16.dp).testTag("draft-marker"),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** What a row ends with: the pencil when it holds a [draft], then the dot when it is [unread]. */
+@Composable
+fun RowMarks(draft: Boolean, unread: Boolean) {
+    if (draft) {
+        Spacer(Modifier.width(12.dp))
+        DraftMarker()
+    }
+    if (unread) {
+        Spacer(Modifier.width(if (draft) 6.dp else 12.dp))
+        UnreadDot()
+    }
 }

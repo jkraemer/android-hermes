@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import net.jkraemer.hermes.core.cron.CronJobSummary
 import net.jkraemer.hermes.core.timeline.DrawerEntries
 import net.jkraemer.hermes.core.timeline.TimelineItem
+import net.jkraemer.hermes.settings.DraftKey
 
 /**
  * The navigation drawer: the app name with search and new chat, the cron jobs, the pinned sessions, the newest
@@ -41,6 +42,7 @@ import net.jkraemer.hermes.core.timeline.TimelineItem
 @Composable
 fun SessionsDrawerContent(
     entries: DrawerEntries,
+    drafts: Set<DraftKey> = emptySet(),
     onSearch: () -> Unit,
     onNewChat: () -> Unit,
     onOpenChat: (id: String, title: String?, cron: Boolean) -> Unit,
@@ -63,17 +65,21 @@ fun SessionsDrawerContent(
         }
         if (entries.scheduled.isNotEmpty()) {
             item(key = "scheduled-heading") {
-                ScheduledHeading(open = scheduledOpen, unread = entries.scheduled.any { it.unread }) { scheduledOpen = !scheduledOpen }
+                ScheduledHeading(
+                    open = scheduledOpen,
+                    unread = entries.scheduled.any { it.unread },
+                    draft = entries.scheduled.any { DraftKey.JobReply(it.job.id) in drafts },
+                ) { scheduledOpen = !scheduledOpen }
             }
-            if (scheduledOpen) items(entries.scheduled, key = { "job-" + it.job.id }) { DrawerJob(it, onOpenJob) }
+            if (scheduledOpen) items(entries.scheduled, key = { "job-" + it.job.id }) { DrawerJob(it, DraftKey.JobReply(it.job.id) in drafts, onOpenJob) }
         }
         if (entries.pinned.isNotEmpty()) {
             item(key = "pinned-heading") { DrawerHeading("Pinned") }
-            items(entries.pinned, key = { "pinned-" + it.session.id }) { DrawerEntry(it, onOpenChat) }
+            items(entries.pinned, key = { "pinned-" + it.session.id }) { DrawerEntry(it, DraftKey.Chat(it.session.id) in drafts, onOpenChat) }
         }
         if (entries.recents.isNotEmpty()) {
             item(key = "recents-heading") { DrawerHeading("Recents") }
-            items(entries.recents, key = { "recent-" + it.session.id }) { DrawerEntry(it, onOpenChat) }
+            items(entries.recents, key = { "recent-" + it.session.id }) { DrawerEntry(it, DraftKey.Chat(it.session.id) in drafts, onOpenChat) }
         }
         item(key = "view-all") {
             Text(
@@ -104,11 +110,11 @@ private fun DrawerHeading(text: String) {
 }
 
 /**
- * The heading of the cron jobs, which shows or hides them when tapped. Collapsed, it carries the unread dot of
- * any job with a report not yet seen.
+ * The heading of the cron jobs, which shows or hides them when tapped. Collapsed, it carries the marks of its jobs: the
+ * pencil when any holds a reply draft, the unread dot when any has a report not yet seen.
  */
 @Composable
-private fun ScheduledHeading(open: Boolean, unread: Boolean, onToggle: () -> Unit) {
+private fun ScheduledHeading(open: Boolean, unread: Boolean, draft: Boolean, onToggle: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scheduled-heading").clickable(onClick = onToggle)
             .padding(horizontal = 24.dp),
@@ -125,25 +131,25 @@ private fun ScheduledHeading(open: Boolean, unread: Boolean, onToggle: () -> Uni
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
-        if (unread && !open) UnreadDot()
+        if (!open) RowMarks(draft = draft, unread = unread)
     }
 }
 
 @Composable
-private fun DrawerJob(summary: CronJobSummary, onOpenJob: (jobId: String, name: String) -> Unit) {
-    DrawerRow(summary.job.name, summary.unread, onClick = { onOpenJob(summary.job.id, summary.job.name) }) { JobIcon(size = 20.dp) }
+private fun DrawerJob(summary: CronJobSummary, draft: Boolean, onOpenJob: (jobId: String, name: String) -> Unit) {
+    DrawerRow(summary.job.name, summary.unread, draft, onClick = { onOpenJob(summary.job.id, summary.job.name) }) { JobIcon(size = 20.dp) }
 }
 
 @Composable
-private fun DrawerEntry(row: TimelineItem.Row, onOpenChat: (id: String, title: String?, cron: Boolean) -> Unit) {
-    DrawerRow(row.session.displayTitle, row.unread, onClick = { onOpenChat(row.session.id, row.session.title, row.session.isCron) }) {
+private fun DrawerEntry(row: TimelineItem.Row, draft: Boolean, onOpenChat: (id: String, title: String?, cron: Boolean) -> Unit) {
+    DrawerRow(row.session.displayTitle, row.unread, draft, onClick = { onOpenChat(row.session.id, row.session.title, row.session.isCron) }) {
         KindIcon(row.session, size = 20.dp)
     }
 }
 
-/** One line of the drawer: [icon], [title] and the unread dot. */
+/** One line of the drawer: [icon], [title], and the pencil and the unread dot when they apply. */
 @Composable
-private fun DrawerRow(title: String, unread: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun DrawerRow(title: String, unread: Boolean, draft: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -151,9 +157,6 @@ private fun DrawerRow(title: String, unread: Boolean, onClick: () -> Unit, icon:
         icon()
         Spacer(Modifier.width(16.dp))
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (unread) {
-            Spacer(Modifier.width(12.dp))
-            UnreadDot()
-        }
+        RowMarks(draft = draft, unread = unread)
     }
 }

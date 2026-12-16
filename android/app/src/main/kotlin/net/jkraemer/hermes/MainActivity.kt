@@ -226,7 +226,7 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
     val activity = LocalContext.current as ComponentActivity
     val cronSource = remember(graph) { CronApiSource({ graph.cron }, { graph.finalReplies }) }
     val sessionList = viewModel {
-        SessionListViewModel(SessionsApiSource({ graph.sessions }, cronSource), graph.needsAnswer, graph.seenStore, log = graph.log)
+        SessionListViewModel(SessionsApiSource({ graph.sessions }, cronSource), graph.needsAnswer, graph.seenStore, log = graph.log, drafts = graph.draftStore.drafts)
     }
     val chat = (current as? Screen.Chat)?.let { open ->
         viewModel(key = open.key) {
@@ -324,6 +324,7 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
             ModalDrawerSheet {
                 SessionsDrawerContent(
                     sessionState.drawer,
+                    drafts = sessionState.drafts,
                     onSearch = {
                         sessionList.openSearch()
                         showList()

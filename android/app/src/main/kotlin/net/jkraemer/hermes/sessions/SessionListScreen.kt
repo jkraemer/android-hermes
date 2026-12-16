@@ -74,6 +74,7 @@ import net.jkraemer.hermes.core.sessions.SessionSummary
 import net.jkraemer.hermes.core.sessions.Snippet
 import net.jkraemer.hermes.core.timeline.Bucket
 import net.jkraemer.hermes.core.timeline.TimelineItem
+import net.jkraemer.hermes.settings.DraftKey
 
 /** Rows within this distance of the end of the list trigger loading the next page. */
 private const val PREFETCH_DISTANCE = 5
@@ -168,6 +169,7 @@ fun SessionListScreen(
                                         item.summary,
                                         time = item.summary.time?.let { formatSessionTime(it, clock.instant(), clock.zone, locale) }.orEmpty(),
                                         onOpen = { onOpenJob(item.summary.job.id, item.summary.job.name) },
+                                        draft = DraftKey.JobReply(item.summary.job.id) in state.drafts,
                                     )
                                     is TimelineItem.Row -> SessionRow(
                                         item,
@@ -176,6 +178,7 @@ fun SessionListScreen(
                                         onRename = { viewModel.rename(item.session.id, it) },
                                         onSetPinned = { viewModel.setPinned(item.session.id, it) },
                                         onArchive = { viewModel.archive(item.session.id) },
+                                        draft = DraftKey.Chat(item.session.id) in state.drafts,
                                     )
                                 }
                             }
@@ -278,6 +281,7 @@ private fun SessionRow(
     onRename: (String) -> Unit,
     onSetPinned: (Boolean) -> Unit,
     onArchive: () -> Unit,
+    draft: Boolean,
 ) {
     val session = row.session
     var menuOpen by remember { mutableStateOf(false) }
@@ -307,10 +311,7 @@ private fun SessionRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (row.unread) {
-                Spacer(Modifier.width(12.dp))
-                UnreadDot()
-            }
+            RowMarks(draft = draft, unread = row.unread)
         }
         SessionMenu(
             session, menuOpen, onDismiss = { menuOpen = false },
@@ -329,7 +330,7 @@ private fun SessionRow(
 
 /** A cron job, standing for its runs: its name, and when it last reported something. */
 @Composable
-private fun JobRow(summary: CronJobSummary, time: String, onOpen: () -> Unit) {
+private fun JobRow(summary: CronJobSummary, time: String, onOpen: () -> Unit, draft: Boolean) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -344,10 +345,7 @@ private fun JobRow(summary: CronJobSummary, time: String, onOpen: () -> Unit) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        if (summary.unread) {
-            Spacer(Modifier.width(12.dp))
-            UnreadDot()
-        }
+        RowMarks(draft = draft, unread = summary.unread)
     }
 }
 
