@@ -130,6 +130,8 @@ fun JobFeedScreen(
                 commands = null,
                 slashMenu = false,
                 modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
+                draft = viewModel.draft,
+                onDraftChange = viewModel::draftChanged,
             )
         }
     }

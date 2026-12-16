@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -26,6 +27,8 @@ import kotlinx.coroutines.CompletableDeferred
 import net.jkraemer.hermes.core.push.NotificationRule
 import net.jkraemer.hermes.sessions.FakeSource
 import net.jkraemer.hermes.sessions.cronRun
+import net.jkraemer.hermes.settings.DraftKey
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,6 +73,8 @@ class JobFeedScreenTest {
     private var menus = 0
     private var currentRule: NotificationRule = NotificationRule.Always
     private val savedRules = mutableListOf<NotificationRule>()
+    private val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
+    private val drafts = DraftStore(prefs)
     private lateinit var seen: SeenStore
     private lateinit var viewModel: JobFeedViewModel
 
@@ -94,9 +99,8 @@ class JobFeedScreenTest {
 
     /** [restoration], when given, sets the content so that a test can emulate the screen being recreated. */
     private fun show(restoration: StateRestorationTester? = null) {
-        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         seen = SeenStore(prefs) { NOW.minusSeconds(30 * 86_400L) }
-        viewModel = JobFeedViewModel(source, "j1", seen)
+        viewModel = JobFeedViewModel(source, "j1", seen, drafts)
         val setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = restoration?.let { it::setContent } ?: compose::setContent
         setContent {
             if (onScreen.value) MaterialTheme {
@@ -125,6 +129,9 @@ class JobFeedScreenTest {
         ShadowLooper.idleMainLooper()
         compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
     }
+
+    private fun composerText() =
+        compose.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     private fun top(matcher: SemanticsMatcher) = compose.onNode(matcher, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
 
@@ -250,6 +257,30 @@ class JobFeedScreenTest {
         compose.onNodeWithContentDescription("Send").assertIsEnabled()
         compose.onNodeWithContentDescription("Send").performClick()
         assertEquals(listOf("r4" to "What was the second mail?"), replies)
+    }
+
+    @Test
+    fun theReplyBoxStartsWithTheJobsDraft() {
+        drafts.save(DraftKey.JobReply("j1"), "thanks, and")
+        jobWithRuns()
+        show()
+
+        assertEquals("thanks, and", composerText())
+    }
+
+    @Test
+    fun typingAReplyKeepsItAsTheJobsDraftAndSendingClearsIt() {
+        jobWithRuns()
+        show()
+        waitForEntries(3)
+        compose.onNodeWithTag("composer").performTextInput("more please")
+        compose.waitForIdle()
+        assertEquals(mapOf(DraftKey.JobReply("j1") to "more please"), drafts.drafts.value)
+
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitForIdle()
+
+        assertEquals(emptyMap<DraftKey, String>(), drafts.drafts.value)
     }
 
     @Test

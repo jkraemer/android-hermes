@@ -237,7 +237,7 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
             )
         }
     }
-    val feed = (current as? Screen.Job)?.let { open -> viewModel(key = open.key) { JobFeedViewModel(cronSource, open.jobId, graph.seenStore) } }
+    val feed = (current as? Screen.Job)?.let { open -> viewModel(key = open.key) { JobFeedViewModel(cronSource, open.jobId, graph.seenStore, graph.draftStore) } }
     val rules by graph.notificationRules.rules.collectAsStateWithLifecycle()
     val sessionState by sessionList.state.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)

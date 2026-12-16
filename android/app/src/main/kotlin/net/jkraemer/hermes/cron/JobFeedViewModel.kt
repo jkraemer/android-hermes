@@ -18,6 +18,8 @@ import net.jkraemer.hermes.core.cron.CronApi
 import net.jkraemer.hermes.core.cron.CronRun
 import net.jkraemer.hermes.core.cron.ShownRun
 import net.jkraemer.hermes.core.cron.feedEntries
+import net.jkraemer.hermes.settings.DraftKey
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.SeenStore
 
 /**
@@ -28,17 +30,25 @@ data class JobFeedState(val entries: List<ShownRun> = emptyList(), val loading: 
 
 /**
  * The feed of one cron job: what each of its runs reported. It loads when created; entries appear as their replies
- * arrive, a few read at a time, newest first; the job is marked seen up to the newest one shown.
+ * arrive, a few read at a time, newest first; the job is marked seen up to the newest one shown. A reply typed but not
+ * sent is kept in [drafts] as the job's.
  */
 class JobFeedViewModel(
     private val source: CronSource,
     private val jobId: String,
     private val seen: SeenStore,
+    private val drafts: DraftStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(JobFeedState())
     val state: StateFlow<JobFeedState> = _state.asStateFlow()
 
     private val markdown = ParsedMarkdown(viewModelScope)
+
+    /** The unsent reply the feed had when it was opened, for the composer to start with. */
+    val draft: String = drafts.draft(DraftKey.JobReply(jobId))
+
+    /** Keeps what the composer holds as the job's reply draft. */
+    fun draftChanged(text: String) = drafts.save(DraftKey.JobReply(jobId), text)
 
     /** Each entry's parsed reply, by its text. */
     val parsedReplies: StateFlow<Map<String, State.Success>> = markdown.parsed
