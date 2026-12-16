@@ -52,6 +52,9 @@ import java.time.Instant
 
 const val NEW_CHAT_TITLE = "New chat"
 
+/** Whether a message was sent in the chat: what makes Hermes list its session. Notices shown in the app alone do not. */
+val ChatState.somethingSaid: Boolean get() = items.any { it is ChatItem.User }
+
 /** What the screen does after a command ran that the chat itself cannot do. */
 sealed interface ChatEffect {
     data object OpenOptions : ChatEffect
@@ -109,8 +112,8 @@ class ChatViewModel(
 
     val chat: StateFlow<ChatState> = controller.state
 
-    /** The unsent text the chat had when it was opened, for the composer to start with. */
-    val draft: String = drafts.draft(draftKey())
+    /** The chat's unsent text as stored now, for a composer to start with. */
+    val draft: String get() = drafts.draft(draftKey())
     val connection: StateFlow<ConnectionState> = peer.state
 
     private val _title = MutableStateFlow(initialTitle ?: NEW_CHAT_TITLE)
@@ -438,7 +441,7 @@ class ChatViewModel(
      */
     private fun draftKey(): DraftKey {
         val id = storedSessionId ?: chat.value.storedSessionId
-        return if (hasStoredSession && id != null) DraftKey.Chat(id) else DraftKey.NewChat
+        return if ((storedSessionId != null || chat.value.somethingSaid) && id != null) DraftKey.Chat(id) else DraftKey.NewChat
     }
 
     /** Whether [close] has stopped this chat. */

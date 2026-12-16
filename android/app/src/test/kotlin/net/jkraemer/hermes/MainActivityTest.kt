@@ -82,6 +82,11 @@ class MainActivityTest {
             }
             webSocket.send("""{"jsonrpc":"2.0","id":${frame.getValue("id")},"result":$result}""" + "\n")
         }
+
+        // Answers the client's close, as a real server does, so the connection ends rather than waiting out a timeout.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+        }
     }
 
     @After fun stopServer() {
@@ -101,10 +106,13 @@ class MainActivityTest {
         transcript: String = "[]",
         search: String? = null,
         cron: Boolean = false,
+        refuseSessions: Boolean = false,
     ) {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
+                if (refuseSessions && path.startsWith("/api/sessions?")) return MockResponse().setResponseCode(401)
+                if (refuseSessions && request.method == "POST" && path == "/auth/password-login") return MockResponse().setResponseCode(200)
                 if (path.startsWith("/api/sessions?") && sessions != null) return MockResponse().setBody(sessions)
                 if (path.startsWith("/api/sessions/search?") && search != null) return MockResponse().setBody(search)
                 if (cron && path == "/api/cron/jobs") return MockResponse().setBody("""[{"id":"j1","name":"Nightly","last_run_at":null}]""")
@@ -752,6 +760,50 @@ class MainActivityTest {
 
             pressBack(scenario)
             awaitTag("job-feed-screen")
+        }
+    }
+
+    @Test
+    fun aReplyDraftIsStillInTheFeedAfterOpeningARunAndComingBack() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true, transcript = CRON_TRANSCRIPT, cron = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitTag("chat-screen")
+            openDrawerJob("Nightly")
+            awaitTag("job-feed-screen")
+            await(inFeed("Backups done."))
+            val feedComposer = hasTestTag("composer") and hasAnyAncestor(hasTestTag("job-feed-screen"))
+            compose.onNode(feedComposer).performTextInput("more please")
+            compose.waitForIdle()
+
+            compose.onNode(inFeed("Show the whole run") and hasClickAction()).performClick()
+            await(inChat("Show work (1 step)"))
+            pressBack(scenario)
+            awaitTag("job-feed-screen")
+
+            assertEquals("more please", compose.onNode(feedComposer).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        }
+    }
+
+    @Test
+    fun loggingInAgainReopensTheChatLeftWithAWorkingController() {
+        serverAnswering(me = 200, gateway = true, refuseSessions = true)
+        storeSessionCookie()
+        leftOnSourdoughJustNow()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await(inChat("Sourdough"))
+            openDrawer()
+            await(hasText("View all"))
+            compose.onNodeWithText("View all").performClick()
+            // The list finds the login gone.
+            awaitTag("login-screen")
+            compose.onNodeWithTag("username").performTextInput("jens")
+            compose.onNodeWithTag("password").performTextInput("secret")
+            compose.onNodeWithText("Sign in").performClick()
+
+            await(inChat("Sourdough"))
+            compose.waitForIdle()
+            assertEquals(1, chatModels(scenario).count { !it.isClosed })
         }
     }
 

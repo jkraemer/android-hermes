@@ -631,6 +631,29 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun theDraftIsWhatTheStoreHoldsWhenTheComposerAsks() {
+        val chat = viewModel("stored1")
+
+        drafts.save(DraftKey.Chat("stored1"), "typed elsewhere")
+
+        assertEquals("typed elsewhere", chat.draft)
+    }
+
+    @Test
+    fun aNoticeInANewChatDoesNotMakeItsDraftTheSessions() {
+        peer.results["slash.exec"] = """{"output":"Title set"}"""
+        val chat = viewModel(id = null)
+        settleUntil { chat.commands.value != null }
+        chat.send("/title X")
+        settleUntil { chat.chat.value.items.isNotEmpty() }
+
+        // Nothing was said to Hermes, so the session is not listed: the text stays the new chat's.
+        chat.draftChanged("hello")
+
+        assertEquals(mapOf(DraftKey.NewChat to "hello"), drafts.drafts.value)
+    }
+
+    @Test
     fun furtherMessagesDoNotFollowAgain() {
         val chat = viewModel()
         settleUntil { chat.chat.value.storedSessionId != null }

@@ -44,8 +44,8 @@ class JobFeedViewModel(
 
     private val markdown = ParsedMarkdown(viewModelScope)
 
-    /** The unsent reply the feed had when it was opened, for the composer to start with. */
-    val draft: String = drafts.draft(DraftKey.JobReply(jobId))
+    /** The job's unsent reply as stored now, for a composer to start with; a feed shown again may get a new composer. */
+    val draft: String get() = drafts.draft(DraftKey.JobReply(jobId))
 
     /** Keeps what the composer holds as the job's reply draft. */
     fun draftChanged(text: String) = drafts.save(DraftKey.JobReply(jobId), text)

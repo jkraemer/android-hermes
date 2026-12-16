@@ -558,7 +558,12 @@ class ChatScreenTest {
         compose.onNodeWithText("New chat").assertIsDisplayed()
         waitUntilOpen()
         assertTrue(peer.calls.any { it.first == "session.create" })
-        // Until something is said, it stays a new chat to come back to, whose draft is the new chat's.
+        // Until something is said, it stays a new chat to come back to, whose draft is the new chat's; a notice is not.
+        peer.results["slash.exec"] = """{"output":"Title set"}"""
+        compose.waitUntil(10_000) { viewModel.commands.value != null }
+        compose.onNodeWithTag("composer").performTextInput("/title X")
+        compose.onNodeWithContentDescription("Send").performClick()
+        waitForText("Title set")
         compose.waitForIdle()
         assertEquals(emptyList<String>(), storedIds)
 

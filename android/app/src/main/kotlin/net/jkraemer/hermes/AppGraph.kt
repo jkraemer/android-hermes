@@ -91,6 +91,16 @@ sealed interface Screen {
     data class FavoriteModels(val back: Screen? = null) : Screen
 }
 
+/** The same screen, and the screens back leads to, with new keys. */
+internal fun Screen.renewed(): Screen = when (this) {
+    Screen.Login -> this
+    is Screen.Sessions -> copy(back = back?.renewed())
+    is Screen.Chat -> copy(fromList = fromList?.renewed() as Screen.Sessions?, fromJob = fromJob?.renewed() as Screen.Job?, key = UUID.randomUUID().toString())
+    is Screen.Job -> copy(back = back?.renewed(), key = UUID.randomUUID().toString())
+    is Screen.Settings -> copy(back = back?.renewed())
+    is Screen.FavoriteModels -> copy(back = back?.renewed())
+}
+
 /** An app left the foreground less than this long before it starts again reopens where it was left. */
 private val RESUME_WINDOW = Duration.ofMinutes(30)
 
@@ -237,8 +247,11 @@ class AppGraph(private val context: Context) {
         }
     }
 
-    /** The screen to open once logged in: see [launchScreen]. */
-    fun openingScreen(): Screen = launchScreen(lastScreen.last(), Instant.now())
+    /**
+     * The screen to open once logged in: see [launchScreen]. It gets new keys, so its chats get fresh controllers: the
+     * activity may still hold the ones it had when it was left, closed since.
+     */
+    fun openingScreen(): Screen = launchScreen(lastScreen.last(), Instant.now()).renewed()
 
     /**
      * Connects [rpc] if it is not connected. A failure shows in `rpc.state`, which is where
