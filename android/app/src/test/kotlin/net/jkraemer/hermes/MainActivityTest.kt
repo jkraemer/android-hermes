@@ -36,6 +36,8 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import java.time.Duration
+import java.time.Instant
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -128,6 +130,9 @@ class MainActivityTest {
         server.start()
         graph.serverUrl = server.url("/")
     }
+
+    /** The app was left on the chat "Sourdough" a moment ago, so it opens there. */
+    private fun leftOnSourdoughJustNow() = graph.lastScreen.record(Screen.Chat("id-Sourdough", "Sourdough"), Instant.now())
 
     /** Stores a session cookie for the server, as an earlier login would have. */
     private fun storeSessionCookie() {
@@ -298,6 +303,7 @@ class MainActivityTest {
     fun aNotificationTappedWhileTheAppIsRunningOpensItsSession() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui", "Baking" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitTag("chat-screen")
             compose.waitUntil(10_000) { lastResumedSession() == "id-Sourdough" }
@@ -316,24 +322,71 @@ class MainActivityTest {
     }
 
     @Test
-    fun launchReopensTheChatThatWasActiveJustNow() {
-        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"))
+    fun launchReopensTheChatLeftLessThanThirtyMinutesAgo() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
         storeSessionCookie()
+        graph.lastScreen.record(Screen.Chat("id-Sourdough", "Sourdough"), Instant.now() - Duration.ofMinutes(29))
         ActivityScenario.launch(MainActivity::class.java).use {
-            awaitTag("chat-screen")
-            compose.waitUntil(10_000) { showsText("Sourdough") }
+            await(inChat("Sourdough"))
+            compose.waitUntil(10_000) { rpcCalls("session.resume").isNotEmpty() }
+            assertEquals("id-Sourdough", lastResumedSession())
         }
     }
 
     @Test
-    fun launchIgnoresCronRunsEvenWhenTheyAreRecent() {
-        serverAnswering(me = 200, sessions = sessionsJson("Nightly" to "cron"))
+    fun launchAfterThirtyMinutesAwayStartsANewChat() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"))
+        storeSessionCookie()
+        graph.lastScreen.record(Screen.Chat("id-Sourdough", "Sourdough"), Instant.now() - Duration.ofMinutes(31))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            assertTrue(showsText("New chat"))
+        }
+    }
+
+    @Test
+    fun aChatActiveOnTheServerJustNowDoesNotDecideTheLaunch() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"))
         storeSessionCookie()
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag("chat-screen")
             assertTrue(showsText("New chat"))
-            // The chat must not be the run.
-            assertTrue(compose.onAllNodes(inChat("Nightly")).fetchSemanticsNodes().isEmpty())
+            assertTrue(compose.onAllNodes(inChat("Sourdough")).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun leavingTheAppRecordsTheScreenShowing() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitTag("chat-screen")
+            openDrawerEntry("Sourdough")
+            await(inChat("Sourdough"))
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+
+            val last = checkNotNull(graph.lastScreen.last())
+            assertEquals("id-Sourdough", (last.screen as Screen.Chat).storedSessionId)
+            assertTrue("recorded at ${last.at}", Duration.between(last.at, Instant.now()) < Duration.ofMinutes(1))
+        }
+    }
+
+    @Test
+    fun aNewChatsDraftComesBackAfterARestart() {
+        serverAnswering(me = 200, gateway = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            compose.waitUntil(10_000) { rpcCalls("session.create").size == 1 }
+            compose.onNodeWithTag("composer").performTextInput("half a thought")
+            compose.waitForIdle()
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            compose.waitUntil(10_000) { rpcCalls("session.create").size == 2 }
+            assertEquals("half a thought", composerText())
         }
     }
 
@@ -399,6 +452,7 @@ class MainActivityTest {
     fun openingAnotherChatFromTheDrawerStartsAFreshControllerAndClosesTheOldOne() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui", "Baking" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitTag("chat-screen")
             compose.waitUntil(10_000) { rpcCalls("session.resume").size == 1 }
@@ -421,6 +475,7 @@ class MainActivityTest {
     fun eachChatKeepsItsOwnDraft() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui", "Baking" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag("chat-screen")
             compose.waitUntil(10_000) { rpcCalls("session.resume").size == 1 }
@@ -440,6 +495,7 @@ class MainActivityTest {
     fun aChatsDraftComesBackAfterARestart() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitTag("chat-screen")
             compose.waitUntil(10_000) { rpcCalls("session.resume").size == 1 }
@@ -515,6 +571,7 @@ class MainActivityTest {
     fun backFromTheListReturnsToTheChatItWasOpenedFrom() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitTag("chat-screen")
             await(inChat("Sourdough"))
@@ -586,6 +643,7 @@ class MainActivityTest {
     fun settingsRoundTrip() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitTag("chat-screen")
             await(inChat("Sourdough"))
@@ -701,6 +759,7 @@ class MainActivityTest {
     fun aJobOpenedFromTheDrawerOfTheHomeChatGoesBackToThatChat() {
         serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true, cron = true)
         storeSessionCookie()
+        leftOnSourdoughJustNow()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitTag("chat-screen")
             await(inChat("Sourdough"))

@@ -1,6 +1,6 @@
 package net.jkraemer.hermes
 
-import net.jkraemer.hermes.core.sessions.SessionSummary
+import net.jkraemer.hermes.settings.LastScreen
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.Duration
@@ -9,44 +9,22 @@ import java.time.Instant
 class LaunchScreenTest {
     private val now = Instant.parse("2026-11-05T12:00:00Z")
 
-    private fun session(id: String, ago: Duration, source: String = "tui", title: String? = id) =
-        SessionSummary(id, title, null, source, now - ago, now - ago, 1, pinned = false, archived = false)
+    private fun assertNewChat(screen: Screen) = assertEquals(null, (screen as Screen.Chat).storedSessionId)
 
-    private fun launch(vararg sessions: SessionSummary) = launchScreen(sessions.toList(), now) as Screen.Chat
-
-    private fun assertNewChat(chat: Screen.Chat) = assertEquals(null, chat.storedSessionId)
-
-    @Test fun aChatActiveWithinThirtyMinutesOpens() {
-        val chat = launch(session("a", Duration.ofMinutes(29), title = "Morning"))
-        assertEquals("a" to "Morning", chat.storedSessionId to chat.title)
+    @Test fun theScreenLeftUnderThirtyMinutesAgoReopens() {
+        val left = Screen.Chat("a", "Morning", key = "k")
+        assertEquals(left, launchScreen(LastScreen(left, now - Duration.ofMinutes(29)), now))
     }
 
-    @Test fun aChatActiveThirtyMinutesAgoOrMoreStartsANewChat() {
-        assertNewChat(launch(session("a", Duration.ofMinutes(30))))
-        assertNewChat(launch(session("a", Duration.ofHours(5))))
+    @Test fun anyScreenReopensNotOnlyChats() {
+        val left = Screen.Job("j1", "Nightly", key = "k")
+        assertEquals(left, launchScreen(LastScreen(left, now - Duration.ofMinutes(5)), now))
     }
 
-    @Test fun theMostRecentlyActiveChatWins() {
-        assertEquals(
-            "new",
-            launch(session("old", Duration.ofMinutes(20)), session("new", Duration.ofMinutes(2))).storedSessionId,
-        )
+    @Test fun thirtyMinutesAwayOrMoreStartsANewChat() {
+        assertNewChat(launchScreen(LastScreen(Screen.Chat("a"), now - Duration.ofMinutes(30)), now))
+        assertNewChat(launchScreen(LastScreen(Screen.Chat("a"), now - Duration.ofHours(5)), now))
     }
 
-    @Test fun cronRunsNeverOpenAutomatically() {
-        assertNewChat(launch(session("c", Duration.ofMinutes(1), source = "cron")))
-    }
-
-    @Test fun aRecentCronRunDoesNotHideAnOlderRecentChat() {
-        assertEquals(
-            "chat",
-            launch(session("c", Duration.ofMinutes(1), source = "cron"), session("chat", Duration.ofMinutes(25))).storedSessionId,
-        )
-    }
-
-    @Test fun noSessionsStartsANewChat() = assertNewChat(launch())
-
-    @Test fun aReopenedChatIsNotOpenedFromTheList() {
-        assertEquals(null, launch(session("a", Duration.ofMinutes(1))).fromList)
-    }
+    @Test fun nothingRecordedStartsANewChat() = assertNewChat(launchScreen(null, now))
 }

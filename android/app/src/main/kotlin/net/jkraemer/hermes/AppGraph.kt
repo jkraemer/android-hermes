@@ -25,7 +25,6 @@ import net.jkraemer.hermes.core.cron.FinalReplies
 import net.jkraemer.hermes.core.options.ModelDefaults
 import net.jkraemer.hermes.core.push.PushApi
 import net.jkraemer.hermes.core.rpc.RpcConnection
-import net.jkraemer.hermes.core.sessions.SessionSummary
 import net.jkraemer.hermes.core.sessions.SessionsApi
 import net.jkraemer.hermes.push.Notifier
 import net.jkraemer.hermes.push.PushHandler
@@ -33,6 +32,8 @@ import net.jkraemer.hermes.push.PushRegistration
 import net.jkraemer.hermes.push.UnifiedPushDistributor
 import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.FavoritesStore
+import net.jkraemer.hermes.settings.LastScreen
+import net.jkraemer.hermes.settings.LastScreenStore
 import net.jkraemer.hermes.settings.NeedsAnswerStore
 import net.jkraemer.hermes.settings.NotificationRulesStore
 import net.jkraemer.hermes.settings.SeenStore
@@ -90,21 +91,12 @@ sealed interface Screen {
     data class FavoriteModels(val back: Screen? = null) : Screen
 }
 
-/** A chat that was active within this long before launch is reopened instead of starting a new one. */
+/** An app left the foreground less than this long before it starts again reopens where it was left. */
 private val RESUME_WINDOW = Duration.ofMinutes(30)
 
-/**
- * The chat the app opens at launch: the most recently active one if it was active within
- * [RESUME_WINDOW] of [now], else a new chat. Cron runs never count as a chat.
- */
-fun launchScreen(sessions: List<SessionSummary>, now: Instant): Screen {
-    val last = sessions.filter { !it.isCron }.maxByOrNull { it.lastActive }
-    return if (last != null && Duration.between(last.lastActive, now) < RESUME_WINDOW) {
-        Screen.Chat(last.id, last.title)
-    } else {
-        Screen.Chat(null)
-    }
-}
+/** The screen the app opens at launch: the [last] one it showed if it was left within [RESUME_WINDOW] of [now], else a new chat. */
+fun launchScreen(last: LastScreen?, now: Instant): Screen =
+    if (last != null && Duration.between(last.at, now) < RESUME_WINDOW) last.screen else Screen.Chat(null)
 
 /**
  * What must exist once per process: the server URL, the cookie jar holding the login, and the
@@ -135,6 +127,7 @@ class AppGraph(private val context: Context) {
 
     val favoritesStore = FavoritesStore(prefs)
     val draftStore = DraftStore(prefs)
+    val lastScreen = LastScreenStore(prefs)
 
     /** When each cron job's reports are announced by a push. */
     val notificationRules = NotificationRulesStore(prefs)
@@ -228,8 +221,8 @@ class AppGraph(private val context: Context) {
 
     /**
      * Login unless there is a server and a session, else [openingScreen]. When the server cannot
-     * be reached the stored cookies are all there is to go on: with some, open a new chat (which
-     * reports its own connection error), without any the user cannot be logged in.
+     * be reached the stored cookies are all there is to go on: with some, open as if logged in (the
+     * screen reports its own connection error), without any the user cannot be logged in.
      */
     suspend fun startScreen(): Screen {
         val url = serverUrl ?: return Screen.Login
@@ -240,23 +233,12 @@ class AppGraph(private val context: Context) {
         } catch (e: NotLoggedInException) {
             Screen.Login
         } catch (e: Exception) {
-            if (cookieJar.loadForRequest(url).isEmpty()) Screen.Login else Screen.Chat(null)
+            if (cookieJar.loadForRequest(url).isEmpty()) Screen.Login else openingScreen()
         }
     }
 
-    /**
-     * The chat to open once logged in: see [launchScreen]. When the sessions cannot be read there is
-     * no recent chat to know of, so it is a new one.
-     */
-    suspend fun openingScreen(): Screen = try {
-        launchScreen(sessions.list().sessions, Instant.now())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: NotLoggedInException) {
-        Screen.Login
-    } catch (e: Exception) {
-        Screen.Chat(null)
-    }
+    /** The screen to open once logged in: see [launchScreen]. */
+    fun openingScreen(): Screen = launchScreen(lastScreen.last(), Instant.now())
 
     /**
      * Connects [rpc] if it is not connected. A failure shows in `rpc.state`, which is where

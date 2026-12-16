@@ -553,11 +553,19 @@ class ChatScreenTest {
     }
 
     @Test
-    fun newChatShowsPlaceholderTitleAndReportsItsStoredId() {
+    fun newChatShowsPlaceholderTitleAndReportsItsStoredIdOnceSomethingIsSaid() {
         show(storedSessionId = null, title = null)
         compose.onNodeWithText("New chat").assertIsDisplayed()
-        compose.waitUntil(10_000) { storedIds == listOf("stored1") }
+        waitUntilOpen()
         assertTrue(peer.calls.any { it.first == "session.create" })
+        // Until something is said, it stays a new chat to come back to, whose draft is the new chat's.
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), storedIds)
+
+        compose.onNodeWithTag("composer").performTextInput("hello")
+        compose.onNodeWithContentDescription("Send").performClick()
+
+        compose.waitUntil(10_000) { storedIds == listOf("stored1") }
     }
 
     @Test

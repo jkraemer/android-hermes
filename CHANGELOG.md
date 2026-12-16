@@ -4,6 +4,18 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### Added
+
+- Text you type but don't send stays with its chat, and with a job's reply
+  box, as a draft. A pencil marks chats and jobs with a draft in the list and
+  in the drawer.
+
+### Changed
+
+- The app opens where you left it if you were away less than 30 minutes,
+  whatever was last said in the chat; otherwise it starts a new chat.
+- Text typed in one chat no longer shows up in the next chat you open.
+
 ## [0.4.0] - 2026-12-05
 
 ### Changed

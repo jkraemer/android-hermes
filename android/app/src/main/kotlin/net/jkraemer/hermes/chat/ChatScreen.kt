@@ -114,7 +114,9 @@ fun ChatScreen(
 
     val started by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(started.isAtLeast(Lifecycle.State.STARTED)) { viewModel.setVisible(started.isAtLeast(Lifecycle.State.STARTED)) }
-    LaunchedEffect(chat.storedSessionId) { chat.storedSessionId?.let(onStoredSessionId) }
+    // A new chat has its session from the start, but until something is said in it, it stays a new chat to come back to.
+    val said = chat.items.isNotEmpty()
+    LaunchedEffect(chat.storedSessionId, said) { if (said) chat.storedSessionId?.let(onStoredSessionId) }
     // The options sheet covers the screen's snackbar, so while it is open it shows the messages itself.
     LaunchedEffect(message) {
         message?.let {

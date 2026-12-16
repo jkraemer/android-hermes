@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
-import org.json.JSONObject
 import net.jkraemer.hermes.chat.ChatScreen
 import net.jkraemer.hermes.chat.ChatViewModel
 import net.jkraemer.hermes.cron.CronApiSource
@@ -19,6 +18,8 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.time.Instant
 import net.jkraemer.hermes.core.push.NotificationRule
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.login.LoginScreen
@@ -88,49 +90,10 @@ class MainActivity : ComponentActivity() {
 /** A session a notification opens; [cron] runs are shown as reports. */
 private data class RequestedSession(val id: String, val cron: Boolean)
 
-private fun Screen.toJson(): JSONObject = when (this) {
-    Screen.Login -> JSONObject().put("screen", "login")
-    is Screen.Sessions -> JSONObject().put("screen", "sessions").apply { back?.let { put("back", it.toJson()) } }
-    is Screen.Chat -> JSONObject().put("screen", "chat").put("key", key).apply {
-        storedSessionId?.let { put("id", it) }
-        title?.let { put("title", it) }
-        fromList?.let { put("from", it.toJson()) }
-        if (cron) put("cron", true)
-        fromJob?.let { put("job", it.toJson()) }
-    }
-    is Screen.Job -> JSONObject().put("screen", "job").put("key", key).put("id", jobId).put("name", name).apply {
-        back?.let { put("back", it.toJson()) }
-    }
-    is Screen.Settings -> JSONObject().put("screen", "settings").apply { back?.let { put("back", it.toJson()) } }
-    is Screen.FavoriteModels -> JSONObject().put("screen", "favorite-models").apply { back?.let { put("back", it.toJson()) } }
-}
-
-private fun JSONObject.toScreen(): Screen = when (getString("screen")) {
-    "login" -> Screen.Login
-    "sessions" -> Screen.Sessions(optJSONObject("back")?.toScreen()?.also { require(it is Screen.Chat || it is Screen.Job) })
-    "job" -> Screen.Job(
-        getString("id"),
-        getString("name"),
-        optJSONObject("back")?.toScreen()?.also { require(it is Screen.Sessions || it is Screen.Chat) },
-        getString("key"),
-    )
-    "settings" -> Screen.Settings(optJSONObject("back")?.toScreen()?.also { require(it is Screen.Sessions || it is Screen.Chat || it is Screen.Job) })
-    "favorite-models" -> Screen.FavoriteModels(optJSONObject("back")?.toScreen())
-    else -> Screen.Chat(
-        optString("id").ifEmpty { null },
-        optString("title").ifEmpty { null },
-        optJSONObject("from")?.toScreen() as Screen.Sessions?,
-        getString("key"),
-        optBoolean("cron"),
-        optJSONObject("job")?.toScreen() as Screen.Job?,
-    )
-}
-
 /** Keeps the screen across rotation and process death, which a plain `remember` would not. */
 internal val ScreenSaver = Saver<Screen?, String>(
-    save = { it?.toJson()?.toString() ?: "" },
-    // State saved by another version, or damaged, is not worth a crash: the app starts afresh.
-    restore = { runCatching { if (it.isEmpty()) null else JSONObject(it).toScreen() }.getOrNull() },
+    save = { it?.encode() ?: "" },
+    restore = { decodeScreen(it) },
 )
 
 @Composable
@@ -140,6 +103,10 @@ private fun HermesRoot(graph: AppGraph, requestedSession: RequestedSession?, onS
 
     LaunchedEffect(Unit) {
         if (screen == null) screen = graph.startScreen()
+    }
+    // Where the app was left decides where it opens if it starts again soon; the login is never a place to come back to.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        screen?.takeIf { it != Screen.Login }?.let { graph.lastScreen.record(it, Instant.now()) }
     }
     // A session asked for by a notification opens once there is somewhere to open it: after the start screen is known and not the login.
     LaunchedEffect(requestedSession, screen == null || screen == Screen.Login) {
