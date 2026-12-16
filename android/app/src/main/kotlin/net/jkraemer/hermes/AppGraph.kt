@@ -31,6 +31,7 @@ import net.jkraemer.hermes.push.Notifier
 import net.jkraemer.hermes.push.PushHandler
 import net.jkraemer.hermes.push.PushRegistration
 import net.jkraemer.hermes.push.UnifiedPushDistributor
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.FavoritesStore
 import net.jkraemer.hermes.settings.NeedsAnswerStore
 import net.jkraemer.hermes.settings.NotificationRulesStore
@@ -133,6 +134,7 @@ class AppGraph(private val context: Context) {
     val seenStore = SeenStore(prefs)
 
     val favoritesStore = FavoritesStore(prefs)
+    val draftStore = DraftStore(prefs)
 
     /** When each cron job's reports are announced by a push. */
     val notificationRules = NotificationRulesStore(prefs)
