@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonPrimitive
 import net.jkraemer.hermes.core.options.ModelRef
 import net.jkraemer.hermes.core.rpc.ConnectionState
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -81,7 +82,7 @@ class SessionOptionsSheetTest {
         peer.results["model.options"] = MODEL_OPTIONS
         peer.results["config.set"] = """{"value":"high"}"""
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-sheet-test", Context.MODE_PRIVATE)
-        viewModel = ChatViewModel(peer, "stored1", "Chat", MutableStateFlow(emptySet()), SeenStore(prefs), favorites = favorites, modelDefaults = unusedModelDefaults()) { NOW }
+        viewModel = ChatViewModel(peer, "stored1", "Chat", MutableStateFlow(emptySet()), SeenStore(prefs), favorites = favorites, modelDefaults = unusedModelDefaults(), drafts = DraftStore(prefs)) { NOW }
         compose.setContent {
             MaterialTheme {
                 ChatScreen(

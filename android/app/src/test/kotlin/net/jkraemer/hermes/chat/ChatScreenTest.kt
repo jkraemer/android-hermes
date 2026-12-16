@@ -40,6 +40,7 @@ import kotlinx.serialization.json.put
 import net.jkraemer.hermes.core.chat.RpcPeer
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.rpc.RpcFrame
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -78,7 +79,7 @@ class ChatScreenTest {
     ) {
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         seenStore = SeenStore(prefs)
-        viewModel = ChatViewModel(peer, storedSessionId, title, needsAnswer, seenStore, modelDefaults = unusedModelDefaults()) { NOW }
+        viewModel = ChatViewModel(peer, storedSessionId, title, needsAnswer, seenStore, modelDefaults = unusedModelDefaults(), drafts = DraftStore(prefs)) { NOW }
         val setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = restoration?.let { it::setContent } ?: compose::setContent
         setContent {
             focusManager = LocalFocusManager.current

@@ -8,6 +8,8 @@ import net.jkraemer.hermes.core.chat.ApprovalChoice
 import net.jkraemer.hermes.core.options.ModelRef
 import net.jkraemer.hermes.core.rpc.ConnectionState
 import net.jkraemer.hermes.core.chat.ChatItem
+import net.jkraemer.hermes.settings.DraftKey
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.NeedsAnswerStore
 import net.jkraemer.hermes.settings.SeenStore
 import org.junit.Assert.assertEquals
@@ -40,6 +42,7 @@ class ChatViewModelTest {
     private val needsAnswer = MutableStateFlow(emptySet<String>())
     private lateinit var seenStore: SeenStore
     private lateinit var pushed: NeedsAnswerStore
+    private lateinit var drafts: DraftStore
     private var storeNow = NOW
     private val visibleSession = MutableStateFlow<String?>(null)
 
@@ -49,6 +52,7 @@ class ChatViewModelTest {
         prefs.edit().clear().commit()
         seenStore = SeenStore(prefs)
         pushed = NeedsAnswerStore(prefs) { storeNow }
+        drafts = DraftStore(prefs)
     }
 
     private val followed = mutableListOf<String>()
@@ -58,6 +62,7 @@ class ChatViewModelTest {
         ChatViewModel(
             peer, id, null, needsAnswer, seenStore, pendingMessage = pendingMessage, pushed = pushed, visibleSession = visibleSession,
             follow = { sessionId -> followFailure?.let { throw it }; followed += sessionId }, modelDefaults = unusedModelDefaults(),
+            drafts = drafts,
         ) { NOW }
 
     private fun submitted() = peer.calls.filter { it.first == "prompt.submit" }.map { (it.second["text"] as kotlinx.serialization.json.JsonPrimitive).content }
@@ -585,6 +590,44 @@ class ChatViewModelTest {
         settleUntil { followed.isNotEmpty() }
 
         assertEquals(listOf("stored1"), followed)
+    }
+
+    @Test
+    fun aChatStartsWithItsStoredDraft() {
+        drafts.save(DraftKey.Chat("stored1"), "half a thought")
+
+        assertEquals("half a thought", viewModel("stored1").draft)
+    }
+
+    @Test
+    fun whatTheComposerReportsIsSavedForTheChat() {
+        val chat = viewModel("stored1")
+
+        chat.draftChanged("abc")
+        assertEquals(mapOf(DraftKey.Chat("stored1") to "abc"), drafts.drafts.value)
+
+        chat.draftChanged("")
+        assertEquals(emptyMap<DraftKey, String>(), drafts.drafts.value)
+    }
+
+    @Test
+    fun aNewChatKeepsItsDraftInTheNewChatSlotUntilItsFirstMessage() {
+        drafts.save(DraftKey.NewChat, "earlier")
+        val chat = viewModel(id = null)
+        settleUntil { chat.chat.value.storedSessionId != null }
+        assertEquals("earlier", chat.draft)
+
+        // Hermes gave the session its id already, but nothing was said in it.
+        chat.draftChanged("hello")
+        assertEquals(mapOf(DraftKey.NewChat to "hello"), drafts.drafts.value)
+
+        // What the composer reports when it sends.
+        chat.draftChanged("")
+        chat.send("hello")
+        settleUntil { chat.chat.value.items.isNotEmpty() }
+        chat.draftChanged("next")
+
+        assertEquals(mapOf(DraftKey.Chat("stored1") to "next"), drafts.drafts.value)
     }
 
     @Test

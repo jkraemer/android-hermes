@@ -167,6 +167,8 @@ fun ChatScreen(
                 running = chat.running,
                 canSend = ready && chat.liveSessionId != null,
                 onSend = {
+                    // The draft goes before the message can give a new chat its session, which the draft would then follow.
+                    viewModel.draftChanged("")
                     viewModel.send(it)
                     sent++
                 },
@@ -180,6 +182,8 @@ fun ChatScreen(
                 leading = { ModelChip(chat.options, enabled = ready, onClick = { optionsOpen = true }) },
                 onBoxHeightChanged = { composerHeight = with(density) { it.toDp() } },
                 modifier = Modifier.align(Alignment.BottomCenter),
+                draft = viewModel.draft,
+                onDraftChange = viewModel::draftChanged,
             )
         }
     }

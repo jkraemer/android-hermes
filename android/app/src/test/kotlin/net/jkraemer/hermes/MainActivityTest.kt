@@ -1,6 +1,7 @@
 package net.jkraemer.hermes
 
 import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.jkraemer.hermes.chat.ChatViewModel
+import net.jkraemer.hermes.settings.DraftKey
 import okhttp3.Cookie
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -194,6 +196,9 @@ class MainActivityTest {
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
 
     /** The chat view models the activity holds, oldest first by their store key. */
+    private fun composerText() =
+        compose.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
     private fun chatModels(scenario: ActivityScenario<MainActivity>): List<ChatViewModel> {
         var models = emptyList<ChatViewModel>()
         scenario.onActivity { activity ->
@@ -409,6 +414,60 @@ class MainActivityTest {
             val open = chatModels(scenario).filter { !it.isClosed }
             assertEquals(1, open.size)
             assertTrue(open.single() !== first)
+        }
+    }
+
+    @Test
+    fun eachChatKeepsItsOwnDraft() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui", "Baking" to "tui"), gateway = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            compose.waitUntil(10_000) { rpcCalls("session.resume").size == 1 }
+            compose.onNodeWithTag("composer").performTextInput("half a thought")
+
+            openDrawerEntry("Baking")
+            await(inChat("Baking"))
+            assertEquals("", composerText())
+
+            openDrawerEntry("Sourdough")
+            await(inChat("Sourdough"))
+            assertEquals("half a thought", composerText())
+        }
+    }
+
+    @Test
+    fun aChatsDraftComesBackAfterARestart() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            compose.waitUntil(10_000) { rpcCalls("session.resume").size == 1 }
+            compose.onNodeWithTag("composer").performTextInput("half a thought")
+            // A person cannot leave in the same instant as typing; the composer reports its text on the next frame.
+            compose.waitForIdle()
+        }
+        assertEquals(mapOf(DraftKey.Chat("id-Sourdough") to "half a thought"), graph.draftStore.drafts.value)
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await(inChat("Sourdough"))
+            assertEquals("half a thought", composerText())
+        }
+    }
+
+    @Test
+    fun sendingTheFirstMessageOfANewChatLeavesNoDraft() {
+        serverAnswering(me = 200, gateway = true)
+        storeSessionCookie()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitTag("chat-screen")
+            compose.waitUntil(10_000) { rpcCalls("session.create").size == 1 }
+            compose.onNodeWithTag("composer").performTextInput("hello")
+            compose.onNodeWithContentDescription("Send").performClick()
+            compose.waitUntil(10_000) { rpcCalls("prompt.submit").isNotEmpty() }
+            compose.waitForIdle()
+
+            assertEquals(emptyMap<DraftKey, String>(), graph.draftStore.drafts.value)
         }
     }
 

@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -232,7 +233,7 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
             ChatViewModel(
                 graph.rpc, open.storedSessionId, open.title, graph.chatsNeedingAnswer, graph.seenStore, graph.pushedNeedsAnswer, graph.visibleSessionId,
                 log = graph.log, pendingMessage = open.pendingMessage, favorites = graph.favoritesStore.favorites,
-                follow = { graph.pushApi.follow(it) }, modelDefaults = graph.modelDefaults,
+                follow = { graph.pushApi.follow(it) }, modelDefaults = graph.modelDefaults, drafts = graph.draftStore,
             )
         }
     }
@@ -347,7 +348,8 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
                 onNotLoggedIn = { show(Screen.Login) },
                 onRetryConnect = graph::reconnect,
             )
-            is Screen.Chat -> {
+            // Each chat and feed has its own screen state, the composer's text included; the key stays when a new chat learns its id.
+            is Screen.Chat -> key(current.key) {
                 val model = checkNotNull(chat)
                 DisposableEffect(model) {
                     onDispose { if (!activity.isChangingConfigurations) model.close() }
@@ -362,15 +364,17 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
                     onOpenFavorites = { show(Screen.FavoriteModels(back = current.reopened())) },
                 )
             }
-            is Screen.Job -> JobFeedScreen(
-                checkNotNull(feed),
-                name = current.name,
-                onOpenMenu = { scope.launch { drawerState.open() } },
-                onOpenRun = { openRun(current, it) },
-                onReply = { run, text -> openRun(current, run, text) },
-                rule = rules[current.jobId] ?: NotificationRule.Always,
-                onSaveRule = { graph.notificationRules.set(current.jobId, it) },
-            )
+            is Screen.Job -> key(current.key) {
+                JobFeedScreen(
+                    checkNotNull(feed),
+                    name = current.name,
+                    onOpenMenu = { scope.launch { drawerState.open() } },
+                    onOpenRun = { openRun(current, it) },
+                    onReply = { run, text -> openRun(current, run, text) },
+                    rule = rules[current.jobId] ?: NotificationRule.Always,
+                    onSaveRule = { graph.notificationRules.set(current.jobId, it) },
+                )
+            }
             else -> Unit
         }
     }

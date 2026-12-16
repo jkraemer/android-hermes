@@ -44,6 +44,8 @@ import net.jkraemer.hermes.core.options.setReasoning
 import net.jkraemer.hermes.core.options.setYolo
 import net.jkraemer.hermes.core.options.switchModel
 import net.jkraemer.hermes.core.rpc.ConnectionState
+import net.jkraemer.hermes.settings.DraftKey
+import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.NeedsAnswerStore
 import net.jkraemer.hermes.settings.SeenStore
 import java.time.Instant
@@ -77,7 +79,8 @@ data class PendingModel(
  * resolves them; an open chat that shows no open card clears its session from [pushed]. [visibleSession] holds the
  * stored id of the chat on screen.
  * [pendingMessage], if any, is sent once the session is open. The first message sent makes the chat [follow] its stored
- * session, again if the stored id changes.
+ * session, again if the stored id changes. The composer's unsent text is kept in [drafts]: under the stored session once
+ * there is one, and as the new chat's draft before anything was said.
  */
 class ChatViewModel(
     private val peer: RpcPeer,
@@ -94,6 +97,7 @@ class ChatViewModel(
     /** Tells the server the session is an app chat, so its replies are pushed. */
     private val follow: suspend (String) -> Unit = {},
     private val modelDefaults: ModelDefaults,
+    private val drafts: DraftStore,
     private val clock: () -> Instant = Instant::now,
 ) : ViewModel() {
     // Everything this chat runs hangs off one job so close() can stop it all, the open in flight included.
@@ -104,6 +108,9 @@ class ChatViewModel(
     private val visible = MutableStateFlow(false)
 
     val chat: StateFlow<ChatState> = controller.state
+
+    /** The unsent text the chat had when it was opened, for the composer to start with. */
+    val draft: String = drafts.draft(draftKey())
     val connection: StateFlow<ConnectionState> = peer.state
 
     private val _title = MutableStateFlow(initialTitle ?: NEW_CHAT_TITLE)
@@ -420,6 +427,18 @@ class ChatViewModel(
         } catch (e: Exception) {
             _message.value = e.message?.let { "$failure: $it" } ?: failure
         }
+    }
+
+    /** Keeps what the composer holds as this chat's draft. */
+    fun draftChanged(text: String) = drafts.save(draftKey(), text)
+
+    /**
+     * A new chat's session exists from its first moment, but it is listed, and reopened by id, only once something was
+     * said in it; until then its text is the new chat's draft.
+     */
+    private fun draftKey(): DraftKey {
+        val id = storedSessionId ?: chat.value.storedSessionId
+        return if (hasStoredSession && id != null) DraftKey.Chat(id) else DraftKey.NewChat
     }
 
     /** Whether [close] has stopped this chat. */
