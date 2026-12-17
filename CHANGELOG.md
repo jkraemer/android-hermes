@@ -4,6 +4,8 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
 ### Added
 
 - Text you type but don't send stays with its chat, and with a job's reply
@@ -14,6 +16,9 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 - The app opens where you left it if you were away less than 30 minutes,
   whatever was last said in the chat; otherwise it starts a new chat.
+
+### Fixed
+
 - Text typed in one chat no longer shows up in the next chat you open.
 
 ## [0.4.0] - 2026-12-05
