@@ -4,6 +4,11 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### Changed
+
+- Tapping a notification opens the chat at the start of the reply or question
+  it is about, rather than at the end of the chat.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added
