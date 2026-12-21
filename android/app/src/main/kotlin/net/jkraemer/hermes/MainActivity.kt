@@ -111,7 +111,7 @@ private fun HermesRoot(graph: AppGraph, requestedSession: RequestedSession?, onS
     // A session asked for by a notification opens once there is somewhere to open it: after the start screen is known and not the login.
     LaunchedEffect(requestedSession, screen == null || screen == Screen.Login) {
         if (requestedSession != null && screen != null && screen != Screen.Login) {
-            screen = Screen.Chat(requestedSession.id, cron = requestedSession.cron)
+            screen = Screen.Chat(requestedSession.id, cron = requestedSession.cron, fromNotification = true)
             onSessionOpened()
         }
     }
@@ -330,6 +330,7 @@ private fun SessionsAndChat(graph: AppGraph, current: Screen, show: (Screen) -> 
                     onRetryConnect = graph::reconnect,
                     onStoredSessionId = { id -> if (current.storedSessionId == null) show(current.copy(storedSessionId = id)) },
                     onOpenFavorites = { show(Screen.FavoriteModels(back = current.reopened())) },
+                    startAtLastMessage = current.fromNotification,
                 )
             }
             is Screen.Job -> key(current.key) {

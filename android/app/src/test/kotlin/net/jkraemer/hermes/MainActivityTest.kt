@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -181,7 +182,7 @@ class MainActivityTest {
         }
     }
 
-    private fun inChat(text: String) = hasText(text) and hasAnyAncestor(hasTestTag("chat-screen"))
+    private fun inChat(text: String, substring: Boolean = false) = hasText(text, substring) and hasAnyAncestor(hasTestTag("chat-screen"))
 
     private fun inList(text: String) = hasText(text) and hasAnyAncestor(hasTestTag("session-list"))
 
@@ -293,6 +294,22 @@ class MainActivityTest {
         ActivityScenario.launch<MainActivity>(notificationTap("id-Baking")).use {
             awaitTag("chat-screen")
             compose.waitUntil(10_000) { lastResumedSession() == "id-Baking" }
+        }
+    }
+
+    @Test
+    fun launchedByANotificationOpensAtTheStartOfItsLastReply() {
+        val answer = (1..30).joinToString("\\n\\n") { "Long answer paragraph $it says something useful, long enough to wrap over several lines." }
+        val transcript = """[{"role":"user","text":"Question"},{"role":"assistant","text":"$answer"}]"""
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui", "Baking" to "tui"), gateway = true, transcript = transcript)
+        storeSessionCookie()
+        ActivityScenario.launch<MainActivity>(notificationTap("id-Baking")).use {
+            awaitTag("chat-screen")
+            await(inChat("Long answer paragraph 1 says", substring = true))
+            compose.waitForIdle()
+
+            compose.onNode(inChat("Long answer paragraph 1 says", substring = true)).assertIsDisplayed()
+            compose.onNode(inChat("Long answer paragraph 30 says", substring = true)).assertIsNotDisplayed()
         }
     }
 
@@ -708,6 +725,12 @@ class MainActivityTest {
         assertEquals(Screen.FavoriteModels(back = null), restore(Screen.FavoriteModels(back = null)))
         assertEquals(Screen.Login, restore(Screen.Login))
         assertEquals(null, restore(null))
+    }
+
+    @Test
+    fun theNotificationOriginIsNotSaved() {
+        val saved = with(ScreenSaver) { SaverScope { true }.save(Screen.Chat("id1", "T", key = "k", fromNotification = true)) }!!
+        assertEquals(Screen.Chat("id1", "T", key = "k"), ScreenSaver.restore(saved))
     }
 
     @Test

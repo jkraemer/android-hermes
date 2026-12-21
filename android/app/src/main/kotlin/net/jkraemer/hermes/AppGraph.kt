@@ -61,7 +61,8 @@ sealed interface Screen {
      * opening another chat from a chat gets a fresh controller; it is kept when a new chat learns its id.
      * [cron] is whether the session is a cron run, whose first message is the job's prompt. [fromJob] is the cron
      * job's feed the run was opened from, which back returns to first. [pendingMessage] is sent once the chat is
-     * open; it is not saved with the screen, since by then it has been sent.
+     * open; it is not saved with the screen, since by then it has been sent. [fromNotification] opens the chat at the
+     * message a tapped notification was about; not saved either, since the chat is then already there.
      */
     data class Chat(
         val storedSessionId: String?,
@@ -71,6 +72,7 @@ sealed interface Screen {
         val cron: Boolean = false,
         val fromJob: Job? = null,
         val pendingMessage: String? = null,
+        val fromNotification: Boolean = false,
     ) : Screen
 
     /**
