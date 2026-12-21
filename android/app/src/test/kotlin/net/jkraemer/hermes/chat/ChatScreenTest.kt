@@ -1044,6 +1044,18 @@ class ChatScreenTest {
     }
 
     @Test
+    fun aShortLastReplyStaysInViewWhenALongReplyFollows() {
+        showFromANotification(lastReply = "All done.")
+
+        peer.event("message.start")
+        peer.event("message.delta", textPayload(longReply(1, 30)))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("All done.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Scroll to end").assertIsDisplayed()
+    }
+
+    @Test
     fun aCronRunOpenedFromANotificationStartsAtTheTopOfItsReply() {
         val messages = buildJsonArray {
             add(buildJsonObject { put("role", "user"); put("text", "/nightly") })

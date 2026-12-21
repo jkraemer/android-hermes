@@ -243,17 +243,17 @@ private fun Messages(
     val work = if (cron) cronRunWork(chatItems) else null
     var workShown by rememberSaveable { mutableStateOf(false) }
     // A notification is about the turn's final reply or the card that came after it; reading starts at its first
-    // line, which following the end would scroll past. The whole transcript arrives with the open.
-    LaunchedEffect(startPending, opened) {
-        if (!startPending || !opened) return@LaunchedEffect
+    // line, which following the end would scroll past, now or as the message is laid out anew or more arrives. The
+    // whole transcript arrives with the open; the composer's height decides where a message that fits ends up.
+    val composerMeasured = composerHeight > 0.dp
+    LaunchedEffect(startPending, opened, composerMeasured) {
+        if (!startPending || !opened || !composerMeasured) return@LaunchedEffect
         val target = chatItems.indexOfLast { it is ChatItem.Assistant || it is ChatItem.Approval || it is ChatItem.Clarify }
         if (target < 0) {
             following.value = true
         } else {
             val workLine = if (work != null) 1 else 0
             listState.scrollToItem((workLine + target - firstShown(work, workShown)).coerceAtLeast(0))
-            // A message that fits leaves the chat at its end, which it then follows as after any scroll to the end.
-            following.value = !listState.canScrollForward
         }
         startPending = false
     }
