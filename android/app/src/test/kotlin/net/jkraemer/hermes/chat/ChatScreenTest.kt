@@ -13,6 +13,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -76,6 +77,7 @@ class ChatScreenTest {
         title: String? = "Morning briefing",
         cron: Boolean = false,
         restoration: StateRestorationTester? = null,
+        startAtLastMessage: Boolean = false,
     ) {
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hermes-test", Context.MODE_PRIVATE)
         seenStore = SeenStore(prefs)
@@ -92,6 +94,7 @@ class ChatScreenTest {
                     onRetryConnect = { reconnects++ },
                     onStoredSessionId = { storedIds += it },
                     onOpenFavorites = {},
+                    startAtLastMessage = startAtLastMessage,
                     clock = { NOW },
                     keyboardVisible = keyboardVisible.value,
                 )
@@ -122,7 +125,7 @@ class ChatScreenTest {
     private fun reply(n: Int) = (1..6).joinToString("\n\n") { "Reply $n paragraph $it says something **useful** about the question, long enough to wrap over several lines on a phone screen." }
 
     /** [pairs] questions, each answered by a finished reply of several paragraphs, and then [lastReply] if there is one. */
-    private fun longTranscript(pairs: Int, lastReply: String? = null, running: Boolean = false): String {
+    private fun longTranscript(pairs: Int, lastReply: String? = null, running: Boolean = false, prompts: String = "[]"): String {
         val messages = buildJsonArray {
             for (n in 1..pairs) {
                 add(buildJsonObject { put("role", "user"); put("text", "Question $n") })
@@ -130,7 +133,7 @@ class ChatScreenTest {
             }
             if (lastReply != null) add(buildJsonObject { put("role", "assistant"); put("text", lastReply) })
         }
-        return """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"prompts":[]}"""
+        return """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"prompts":$prompts}"""
     }
 
     private fun showLongChat(pairs: Int, restoration: StateRestorationTester? = null) {
@@ -954,5 +957,105 @@ class ChatScreenTest {
         val touch = compose.onNodeWithContentDescription("Scroll to end").fetchSemanticsNode().touchBoundsInRoot
         val minimum = with(compose.density) { 48.dp.toPx() }
         assertTrue("touch area ${touch.width} x ${touch.height} px, at least $minimum px", touch.width >= minimum && touch.height >= minimum)
+    }
+
+    private val replyStart = hasText("Reply 7 paragraph 1 says", substring = true)
+    private val replyEnd = hasText("Reply 7 paragraph 30 says", substring = true)
+
+    /** Six questions and their replies, then [lastReply], opened as a tapped notification opens a chat. */
+    private fun showFromANotification(
+        lastReply: String = longReply(1, 30),
+        running: Boolean = false,
+        prompts: String = "[]",
+        restoration: StateRestorationTester? = null,
+    ) {
+        peer.resume = longTranscript(6, lastReply, running, prompts)
+        show(restoration = restoration, startAtLastMessage = true)
+        waitUntilOpen()
+        waitForParsedReplies(7)
+        compose.waitForIdle()
+    }
+
+    /** How far below the top of the message list the start of reply 7 is laid out. */
+    private fun replyStartBelowTheTop() =
+        compose.onNode(replyStart).fetchSemanticsNode().positionInRoot.y - compose.onNodeWithTag("messages").bounds().top
+
+    private fun assertTheReplyStartsAtTheTop() {
+        compose.onNode(replyStart).assertIsDisplayed()
+        val most = with(compose.density) { 32.dp.toPx() }
+        val below = replyStartBelowTheTop()
+        assertTrue("reply starts $below px below the top, at most $most", below in 0f..most)
+        compose.onNode(replyEnd).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aChatOpenedFromANotificationStartsAtTheTopOfItsLastReply() {
+        showFromANotification()
+
+        assertTheReplyStartsAtTheTop()
+        compose.onNodeWithContentDescription("Scroll to end").assertIsDisplayed()
+    }
+
+    @Test
+    fun afterStartingAtTheLastReplyNewTextDoesNotPullTheChatToItsEnd() {
+        showFromANotification()
+        val before = replyStartBelowTheTop()
+
+        peer.event("message.start")
+        peer.event("message.delta", textPayload("More text arrives"))
+        compose.waitForIdle()
+
+        assertEquals(before, replyStartBelowTheTop(), 0.5f)
+        compose.onNode(hasText("More text arrives")).assertDoesNotExist()
+    }
+
+    @Test
+    fun aShortLastReplyOpenedFromANotificationLeavesTheChatAtItsEnd() {
+        showFromANotification(lastReply = "All done.")
+
+        compose.onNodeWithText("All done.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Scroll to end").assertDoesNotExist()
+    }
+
+    @Test
+    fun anOpenApprovalOpenedFromANotificationIsInView() {
+        showFromANotification(
+            running = true,
+            prompts = """[{"kind":"approval","prompt_id":"p1","execution_generation":1,"command":"rm x","choices":["once","deny"]}]""",
+        )
+
+        compose.onNodeWithText("Approval needed").assertIsDisplayed()
+    }
+
+    @Test
+    fun aChatStartedAtItsLastReplyDoesNotJumpThereAgainWhenRecreated() {
+        val restoration = StateRestorationTester(compose)
+        showFromANotification(restoration = restoration)
+        compose.onNodeWithContentDescription("Scroll to end").performClick()
+        compose.waitForIdle()
+        compose.onNode(replyEnd).assertIsDisplayed()
+
+        // What a rotation does to the screen's state.
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        compose.onNode(replyEnd).assertIsDisplayed()
+        compose.onNode(replyStart).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aCronRunOpenedFromANotificationStartsAtTheTopOfItsReply() {
+        val messages = buildJsonArray {
+            add(buildJsonObject { put("role", "user"); put("text", "/nightly") })
+            add(buildJsonObject { put("role", "assistant"); put("text", "Checking.") })
+            add(buildJsonObject { put("role", "assistant"); put("text", longReply(1, 30)) })
+        }
+        peer.resume = """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":false,"prompts":[]}"""
+        show(cron = true, startAtLastMessage = true)
+        waitUntilOpen()
+        waitForParsedReplies(2)
+        compose.waitForIdle()
+
+        assertTheReplyStartsAtTheTop()
     }
 }

@@ -85,7 +85,8 @@ import kotlinx.coroutines.ensureActive
  * [cron] is whether this chat is a cron run, whose work before its final reply is shown collapsed.
  * [onOpenMenu] opens the navigation drawer, [onNewChat] starts another chat.
  * [onStoredSessionId] reports the stored id a new chat got, so the app can track the chat under it.
- * [onOpenFavorites] leaves for choosing the favorite models the options sheet lists. */
+ * [onOpenFavorites] leaves for choosing the favorite models the options sheet lists.
+ * [startAtLastMessage] opens the chat with its last reply or open card at the top, as a tapped notification asks; once only. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
@@ -96,6 +97,7 @@ fun ChatScreen(
     onRetryConnect: () -> Unit,
     onStoredSessionId: (String) -> Unit,
     onOpenFavorites: () -> Unit,
+    startAtLastMessage: Boolean = false,
     clock: () -> Instant = Instant::now,
     keyboardVisible: Boolean = WindowInsets.isImeVisible,
 ) {
@@ -163,7 +165,7 @@ fun ChatScreen(
             Column(Modifier.fillMaxSize()) {
                 if (!ready) ReconnectingBanner(onRetryConnect)
                 else if (openFailed && chat.liveSessionId == null) OpenFailedBanner(viewModel::retryOpen)
-                Messages(chat.items, cron, viewModel, clock, composerHeight, sent, Modifier.weight(1f))
+                Messages(chat.items, cron, startAtLastMessage, opened = chat.liveSessionId != null, viewModel, clock, composerHeight, sent, Modifier.weight(1f))
             }
             Composer(
                 running = chat.running,
@@ -213,22 +215,48 @@ private fun OpenFailedBanner(onRetry: () -> Unit) {
 
 /**
  * [composerHeight] is how much of the list's bottom the composer covers; the last message ends above it. Each change
- * of [sent], a message just sent, follows the end again so the message is in view.
+ * of [sent], a message just sent, follows the end again so the message is in view. [startAtLastMessage] puts the last
+ * reply or card at the top once the chat is [opened], instead of following the end.
  */
 @Composable
 private fun Messages(
-    chatItems: List<ChatItem>, cron: Boolean, viewModel: ChatViewModel, clock: () -> Instant, composerHeight: Dp, sent: Int, modifier: Modifier,
+    chatItems: List<ChatItem>,
+    cron: Boolean,
+    startAtLastMessage: Boolean,
+    opened: Boolean,
+    viewModel: ChatViewModel,
+    clock: () -> Instant,
+    composerHeight: Dp,
+    sent: Int,
+    modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
     val parsedReplies by viewModel.parsedReplies.collectAsStateWithLifecycle()
     // Saved with the list's position, so a rotation keeps a chat scrolled away from its end where it was.
-    val following = rememberSaveable { mutableStateOf(true) }
+    val following = rememberSaveable { mutableStateOf(!startAtLastMessage) }
+    // Saved too, so a recreated screen never jumps to the message again.
+    var startPending by rememberSaveable { mutableStateOf(startAtLastMessage) }
     val glide = remember { mutableStateOf(false) }
     FollowTheEnd(listState, following, glide)
     LaunchedEffect(sent) { if (sent > 0) following.value = true }
     val awayFromTheEnd by remember { derivedStateOf { !following.value && listState.canScrollForward } }
     val work = if (cron) cronRunWork(chatItems) else null
     var workShown by rememberSaveable { mutableStateOf(false) }
+    // A notification is about the turn's final reply or the card that came after it; reading starts at its first
+    // line, which following the end would scroll past. The whole transcript arrives with the open.
+    LaunchedEffect(startPending, opened) {
+        if (!startPending || !opened) return@LaunchedEffect
+        val target = chatItems.indexOfLast { it is ChatItem.Assistant || it is ChatItem.Approval || it is ChatItem.Clarify }
+        if (target < 0) {
+            following.value = true
+        } else {
+            val workLine = if (work != null) 1 else 0
+            listState.scrollToItem((workLine + target - firstShown(work, workShown)).coerceAtLeast(0))
+            // A message that fits leaves the chat at its end, which it then follows as after any scroll to the end.
+            following.value = !listState.canScrollForward
+        }
+        startPending = false
+    }
     Box(modifier.fillMaxWidth()) {
         MessageList(
             chatItems, work, workShown,
@@ -270,7 +298,7 @@ private fun MessageList(
         verticalArrangement = spacedBy(16.dp),
     ) {
         if (work != null) item(key = "work") { WorkLine(work.steps, workShown, onToggleWork) }
-        val first = if (work != null && !workShown) work.end else 0
+        val first = firstShown(work, workShown)
         // Items are only ever appended to a chat, so an item keeps its index.
         items(chatItems.size - first, key = { first + it }, contentType = { chatItems[first + it]::class }) { offset ->
             val index = first + offset
@@ -286,6 +314,9 @@ private fun MessageList(
         }
     }
 }
+
+/** The index of the first chat item the list shows: a cron run's folded [work] hides the items before its final reply. */
+private fun firstShown(work: RunWork?, workShown: Boolean) = if (work != null && !workShown) work.end else 0
 
 /** A round down arrow, shown while the chat is away from its end; a tap goes back to the end and follows it again. */
 @Composable
