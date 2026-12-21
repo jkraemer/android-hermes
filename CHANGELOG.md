@@ -4,6 +4,8 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
 ### Changed
 
 - Tapping a notification opens the chat at the start of the reply or question
