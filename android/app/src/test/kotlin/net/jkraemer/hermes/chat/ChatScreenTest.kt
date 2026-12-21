@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -124,14 +125,21 @@ class ChatScreenTest {
 
     private fun reply(n: Int) = (1..6).joinToString("\n\n") { "Reply $n paragraph $it says something **useful** about the question, long enough to wrap over several lines on a phone screen." }
 
-    /** [pairs] questions, each answered by a finished reply of several paragraphs, and then [lastReply] if there is one. */
-    private fun longTranscript(pairs: Int, lastReply: String? = null, running: Boolean = false, prompts: String = "[]"): String {
+    /** [pairs] questions, each answered by a finished reply of several paragraphs, then [lastReply] if there is one, then [after]. */
+    private fun longTranscript(
+        pairs: Int,
+        lastReply: String? = null,
+        running: Boolean = false,
+        prompts: String = "[]",
+        after: List<JsonObject> = emptyList(),
+    ): String {
         val messages = buildJsonArray {
             for (n in 1..pairs) {
                 add(buildJsonObject { put("role", "user"); put("text", "Question $n") })
                 add(buildJsonObject { put("role", "assistant"); put("text", reply(n)) })
             }
             if (lastReply != null) add(buildJsonObject { put("role", "assistant"); put("text", lastReply) })
+            after.forEach(::add)
         }
         return """{"session_id":"live1","stored_session_id":"stored1","messages":$messages,"running":$running,"prompts":$prompts}"""
     }
@@ -967,12 +975,13 @@ class ChatScreenTest {
         lastReply: String = longReply(1, 30),
         running: Boolean = false,
         prompts: String = "[]",
+        after: List<JsonObject> = emptyList(),
         restoration: StateRestorationTester? = null,
     ) {
-        peer.resume = longTranscript(6, lastReply, running, prompts)
+        peer.resume = longTranscript(6, lastReply, running, prompts, after)
         show(restoration = restoration, startAtLastMessage = true)
         waitUntilOpen()
-        waitForParsedReplies(7)
+        waitForParsedReplies(7 + after.count { it["role"] == JsonPrimitive("assistant") })
         compose.waitForIdle()
     }
 
@@ -1025,6 +1034,30 @@ class ChatScreenTest {
         )
 
         compose.onNodeWithText("Approval needed").assertIsDisplayed()
+    }
+
+    @Test
+    fun anOpenQuestionOpenedFromANotificationIsInView() {
+        showFromANotification(
+            running = true,
+            prompts = """[{"kind":"clarify","prompt_id":"c1","execution_generation":1,"question":"Colour?","choices":["red"],"multi_select":false}]""",
+        )
+
+        compose.onNodeWithText("Colour?").assertIsDisplayed()
+    }
+
+    @Test
+    fun aChatOpenedFromANotificationStartsAtItsLastReplyWithTextNotAtToolCallsAfterIt() {
+        // Hermes keeps a model turn that only called tools as an assistant message without text.
+        showFromANotification(
+            running = true,
+            after = listOf(
+                buildJsonObject { put("role", "assistant"); put("text", "") },
+                buildJsonObject { put("role", "tool"); put("tool_call_id", "t1"); put("name", "terminal") },
+            ),
+        )
+
+        assertTheReplyStartsAtTheTop()
     }
 
     @Test

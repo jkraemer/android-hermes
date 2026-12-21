@@ -248,7 +248,8 @@ private fun Messages(
     val composerMeasured = composerHeight > 0.dp
     LaunchedEffect(startPending, opened, composerMeasured) {
         if (!startPending || !opened || !composerMeasured) return@LaunchedEffect
-        val target = chatItems.indexOfLast { it is ChatItem.Assistant || it is ChatItem.Approval || it is ChatItem.Clarify }
+        // A model turn that only called tools leaves an assistant item without text, which is nothing to read.
+        val target = chatItems.indexOfLast { it is ChatItem.Assistant && it.markdown.isNotBlank() || it is ChatItem.Approval || it is ChatItem.Clarify }
         if (target < 0) {
             following.value = true
         } else {
