@@ -36,6 +36,29 @@ fun CronJobSummary.seenUpTo(seenUntil: Instant): CronJobSummary =
 fun feedEntries(runs: List<CronRun>, replies: Map<String, String?>): List<ShownRun> =
     runs.filter { !it.archived && !it.running }.mapNotNull { shown(it, replies[it.sessionId]) }.sortedBy { it.time }
 
+/** Where a job's feed opens. */
+sealed interface FeedStart {
+    /** Not known yet: an unread run's reply is still being read. */
+    data object Pending : FeedStart
+
+    /** At the end, the newest post: nothing unread is shown. */
+    data object AtEnd : FeedStart
+
+    /** At the start of the post of the run [sessionId], the oldest unread one shown. */
+    data class AtRun(val sessionId: String) : FeedStart
+}
+
+/**
+ * Where the feed of [runs] opens for a job seen up to [seenUntil]: at its oldest unread post, so the new ones are read
+ * from their start. [replies] by session id: a missing key is a reply not read yet, null a run without one.
+ */
+fun feedStart(runs: List<CronRun>, replies: Map<String, String?>, seenUntil: Instant): FeedStart {
+    val unread = runs.filter { !it.archived && !it.running && it.startedAt > seenUntil }
+    if (unread.any { it.sessionId !in replies }) return FeedStart.Pending
+    val first = unread.mapNotNull { shown(it, replies[it.sessionId]) }.minByOrNull { it.time }
+    return if (first != null) FeedStart.AtRun(first.sessionId) else FeedStart.AtEnd
+}
+
 /**
  * The runs among [runs] to archive at [now]: those last active more than [ARCHIVE_AFTER] ago (a run the user went
  * on with counts from then) that were read (ran no later than [seenUntil]) or that were silent, which is never

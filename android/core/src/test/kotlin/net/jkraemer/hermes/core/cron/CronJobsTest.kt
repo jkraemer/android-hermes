@@ -96,6 +96,38 @@ class CronJobsTest {
         )
     }
 
+    /** Runs r3, r2, r1, newest first, with the job seen between r1 and r2. */
+    private val feedRuns = listOf(run("r3", 1), run("r2", 2), run("r1", 3))
+    private val seenBetweenR1AndR2 = now.minus(Duration.ofMinutes(150))
+
+    @Test
+    fun aFeedStartsAtItsOldestUnreadPost() {
+        val replies = mapOf("r3" to "Newest", "r2" to "Middle", "r1" to "Oldest")
+
+        assertEquals(FeedStart.AtRun("r2"), feedStart(feedRuns, replies, seenBetweenR1AndR2))
+    }
+
+    @Test
+    fun aFeedStartsAtItsEndWhenNothingIsUnread() {
+        val replies = mapOf("r3" to "Newest", "r2" to "Middle", "r1" to "Oldest")
+
+        assertEquals(FeedStart.AtEnd, feedStart(feedRuns, replies, seenUntil = now))
+    }
+
+    @Test
+    fun aFeedStartIsPendingWhileAnUnreadReplyIsUnread() {
+        assertEquals(FeedStart.Pending, feedStart(feedRuns, mapOf("r2" to "Middle", "r1" to "Oldest"), seenBetweenR1AndR2))
+        assertEquals(FeedStart.AtRun("r2"), feedStart(feedRuns, mapOf("r3" to "Newest", "r2" to "Middle"), seenBetweenR1AndR2))
+    }
+
+    @Test
+    fun silentFailedArchivedAndRunningRunsAreNeverWhereAFeedStarts() {
+        assertEquals(FeedStart.AtEnd, feedStart(feedRuns, mapOf("r3" to null, "r2" to "[SILENT]", "r1" to "Oldest"), seenBetweenR1AndR2))
+
+        val hidden = listOf(run("r3", 1, running = true), run("r2", 2, archived = true), run("r1", 3))
+        assertEquals(FeedStart.AtEnd, feedStart(hidden, mapOf("r1" to "Oldest"), seenBetweenR1AndR2))
+    }
+
     @Test
     fun readRunsAndSilentRunsOlderThanAWeekAreArchived() = runBlocking {
         val seenUntil = now.minus(Duration.ofDays(9))
