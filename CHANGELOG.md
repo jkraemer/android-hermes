@@ -4,6 +4,12 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### Changed
+
+- A job's feed opens at the start of its first unread post.
+- Tapping a scheduled job's notification opens the job's feed, rather than
+  that one run on its own.
+
 ## [0.5.1] - 2026-12-21
 
 ### Changed
