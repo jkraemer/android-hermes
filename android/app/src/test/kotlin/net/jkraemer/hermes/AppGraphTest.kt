@@ -54,6 +54,6 @@ class AppGraphTest {
         graph.pushHandler.onMessage(other, decrypted = true)
         runBlocking { withTimeout(10_000) { while (shadowOf(manager).allNotifications.isEmpty()) delay(10) } }
         runBlocking { delay(300) }
-        assertEquals(listOf("s10"), shadowOf(manager).allNotifications.map { shadowOf(it.contentIntent).savedIntent.getStringExtra("session_id") })
+        assertEquals(listOf("j2"), shadowOf(manager).allNotifications.map { shadowOf(it.contentIntent).savedIntent.getStringExtra("job_id") })
     }
 }

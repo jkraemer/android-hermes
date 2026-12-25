@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import net.jkraemer.hermes.MainActivity
 import net.jkraemer.hermes.core.push.Channel
+import net.jkraemer.hermes.core.push.Opens
 import net.jkraemer.hermes.core.push.PushNotification
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,7 +26,7 @@ class NotifierTest {
     private val notifier = Notifier(context)
 
     private fun reply(key: String = "session:s1", sessionId: String? = "s1", text: String = "Done.") =
-        PushNotification(key, Channel.REPLIES, "Hermes replied", text, sessionId)
+        PushNotification(key, Channel.REPLIES, "Hermes replied", text, sessionId?.let(Opens::Chat))
 
     private fun posted() = shadowOf(manager).allNotifications
 
@@ -48,7 +49,7 @@ class NotifierTest {
     fun showsTheNotificationOnItsChannelWithBigText() {
         notifier.createChannels()
 
-        notifier.show(PushNotification("request:a1", Channel.APPROVALS, "Approval needed", "rm -rf build", "s1"))
+        notifier.show(PushNotification("request:a1", Channel.APPROVALS, "Approval needed", "rm -rf build", Opens.Chat("s1")))
 
         val notification = posted().single()
         assertEquals("approvals", notification.channelId)
@@ -92,24 +93,25 @@ class NotifierTest {
     }
 
     @Test
-    fun tappingACronNotificationMarksTheSessionAsACronRun() {
+    fun tappingACronNotificationOpensItsJobsFeed() {
         notifier.createChannels()
 
-        notifier.show(PushNotification("session:run1", Channel.CRON, "Nightly", "Backups done.", "run1"))
+        notifier.show(PushNotification("session:run1", Channel.CRON, "Nightly failed", "Backups failed.", Opens.Job("j1", "Nightly")))
 
         val intent = shadowOf(posted().single().contentIntent).savedIntent
-        assertEquals("run1", intent.getStringExtra("session_id"))
-        assertTrue(intent.getBooleanExtra("cron", false))
+        assertEquals("j1", intent.getStringExtra("job_id"))
+        assertEquals("Nightly", intent.getStringExtra("job_name"))
+        assertNull(intent.getStringExtra("session_id"))
     }
 
     @Test
-    fun tappingAnyOtherNotificationCarriesNoCronMark() {
+    fun tappingAnyOtherNotificationCarriesNoJob() {
         notifier.createChannels()
 
         notifier.show(reply())
-        notifier.show(PushNotification("request:r1", Channel.APPROVALS, "Approval needed", "ls", "s1"))
+        notifier.show(PushNotification("request:r1", Channel.APPROVALS, "Approval needed", "ls", Opens.Chat("s1")))
 
-        posted().forEach { assertFalse(shadowOf(it.contentIntent).savedIntent.hasExtra("cron")) }
+        posted().forEach { assertFalse(shadowOf(it.contentIntent).savedIntent.hasExtra("job_id")) }
     }
 
     @Test

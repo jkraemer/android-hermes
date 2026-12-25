@@ -55,18 +55,18 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 class MainActivity : ComponentActivity() {
     private val graph get() = (application as HermesApp).graph
 
-    /** The session a tapped notification asked for, until the app has opened it. */
-    private val requestedSession = mutableStateOf<RequestedSession?>(null)
+    /** The chat or job's feed a tapped notification asked for, until the app has opened it. */
+    private val requestedScreen = mutableStateOf<Screen?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The system bar icons follow the system's light or dark setting, like the theme does.
         enableEdgeToEdge()
         // A recreated activity restores its screen; the launching intent was already acted on.
-        if (savedInstanceState == null) requestedSession.value = intent.requestedSession()
+        if (savedInstanceState == null) requestedScreen.value = intent.requestedScreen()
         setContent {
             HermesTheme {
-                Surface { HermesRoot(graph, requestedSession.value) { requestedSession.value = null } }
+                Surface { HermesRoot(graph, requestedScreen.value) { requestedScreen.value = null } }
             }
         }
     }
@@ -74,11 +74,15 @@ class MainActivity : ComponentActivity() {
     // A tapped notification reaches the running activity here.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.requestedSession()?.let { requestedSession.value = it }
+        intent.requestedScreen()?.let { requestedScreen.value = it }
     }
 
-    private fun Intent.requestedSession() =
-        getStringExtra(Notifier.EXTRA_SESSION_ID)?.let { RequestedSession(it, getBooleanExtra(Notifier.EXTRA_CRON, false)) }
+    /** A chat opens at the message the notification was about; a job's feed at its first unread post anyway. */
+    private fun Intent.requestedScreen(): Screen? {
+        val jobId = getStringExtra(Notifier.EXTRA_JOB_ID)
+        if (jobId != null) return Screen.Job(jobId, getStringExtra(Notifier.EXTRA_JOB_NAME) ?: jobId)
+        return getStringExtra(Notifier.EXTRA_SESSION_ID)?.let { Screen.Chat(it, fromNotification = true) }
+    }
 
     // Coming to the foreground is when a failed connection gets its next try.
     override fun onStart() {
@@ -87,9 +91,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** A session a notification opens; [cron] runs are shown as reports. */
-private data class RequestedSession(val id: String, val cron: Boolean)
-
 /** Keeps the screen across rotation and process death, which a plain `remember` would not. */
 internal val ScreenSaver = Saver<Screen?, String>(
     save = { it?.encode() ?: "" },
@@ -97,7 +98,7 @@ internal val ScreenSaver = Saver<Screen?, String>(
 )
 
 @Composable
-private fun HermesRoot(graph: AppGraph, requestedSession: RequestedSession?, onSessionOpened: () -> Unit) {
+private fun HermesRoot(graph: AppGraph, requestedScreen: Screen?, onScreenOpened: () -> Unit) {
     var screen by rememberSaveable(stateSaver = ScreenSaver) { mutableStateOf<Screen?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -108,11 +109,11 @@ private fun HermesRoot(graph: AppGraph, requestedSession: RequestedSession?, onS
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         screen?.takeIf { it != Screen.Login }?.let { graph.lastScreen.record(it, Instant.now()) }
     }
-    // A session asked for by a notification opens once there is somewhere to open it: after the start screen is known and not the login.
-    LaunchedEffect(requestedSession, screen == null || screen == Screen.Login) {
-        if (requestedSession != null && screen != null && screen != Screen.Login) {
-            screen = Screen.Chat(requestedSession.id, cron = requestedSession.cron, fromNotification = true)
-            onSessionOpened()
+    // A screen asked for by a notification opens once there is somewhere to open it: after the start screen is known and not the login.
+    LaunchedEffect(requestedScreen, screen == null || screen == Screen.Login) {
+        if (requestedScreen != null && screen != null && screen != Screen.Login) {
+            screen = requestedScreen
+            onScreenOpened()
         }
     }
     // A lost session shows as a failed connection that needs a login.

@@ -314,13 +314,14 @@ class MainActivityTest {
     }
 
     @Test
-    fun aCronNotificationOpensItsRunWithTheWorkCollapsed() {
-        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true, transcript = CRON_TRANSCRIPT, cron = true)
+    fun aCronNotificationOpensItsJobsFeed() {
+        serverAnswering(me = 200, sessions = sessionsJson("Sourdough" to "tui"), gateway = true, cron = true)
         storeSessionCookie()
-        ActivityScenario.launch<MainActivity>(notificationTap("run1").putExtra("cron", true)).use {
-            awaitTag("chat-screen")
-            await(inChat("Show work (1 step)"))
-            assertTrue(compose.onAllNodes(inChat("/attention-check")).fetchSemanticsNodes().isEmpty())
+        val tap = Intent(RuntimeEnvironment.getApplication(), MainActivity::class.java).putExtra("job_id", "j1").putExtra("job_name", "Nightly")
+        ActivityScenario.launch<MainActivity>(tap).use {
+            awaitTag("job-feed-screen")
+            await(inFeed("Backups done."))
+            assertTrue(compose.onAllNodes(hasText("Nightly") and hasAnyAncestor(hasTestTag("job-feed-screen"))).fetchSemanticsNodes().isNotEmpty())
         }
     }
 

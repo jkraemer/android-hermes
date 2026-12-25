@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import net.jkraemer.hermes.core.push.NotificationRule
+import net.jkraemer.hermes.core.push.Opens
 import net.jkraemer.hermes.core.push.PushNotification
 import net.jkraemer.hermes.settings.NeedsAnswerStore
 import java.time.Instant
@@ -42,7 +43,14 @@ private class RecordingNotifications : Notifications {
     val calls = mutableListOf<String>()
 
     override fun show(notification: PushNotification) {
-        with(notification) { calls += "show $key $channel $title $text $sessionId" }
+        with(notification) {
+            val target = when (val opens = opens) {
+                is Opens.Chat -> opens.sessionId
+                is Opens.Job -> "job:${opens.jobId}"
+                null -> "null"
+            }
+            calls += "show $key $channel $title $text $target"
+        }
     }
 
     override fun cancel(key: String) {
@@ -230,7 +238,7 @@ class PushHandlerTest {
         rule = NotificationRule.Off
         handler.onMessage(cron, decrypted = true)
 
-        assertEquals(listOf("show session:s9 CRON Nightly preview s9"), notifications.calls)
+        assertEquals(listOf("show session:s9 CRON Nightly preview job:j1"), notifications.calls)
     }
 
     @Test
@@ -240,7 +248,7 @@ class PushHandlerTest {
 
         handler.onMessage("""{"v":1,"type":"cron","session_id":"s9","job_id":"j1","job_name":"Nightly","text":"all fine"}""".toByteArray(), decrypted = true)
 
-        assertEquals(listOf("show session:s9 CRON Nightly all fine s9"), notifications.calls)
+        assertEquals(listOf("show session:s9 CRON Nightly all fine job:j1"), notifications.calls)
     }
 
     @Test
@@ -259,6 +267,6 @@ class PushHandlerTest {
         slow.onMessage("""{"v":1,"type":"cron","session_id":"s9","job_id":"j1","job_name":"Nightly","text":"ALERT in preview"}""".toByteArray(), decrypted = true)
 
         runBlocking { withTimeout(10_000) { while (notifications.calls.isEmpty()) delay(10) } }
-        assertEquals(listOf("show session:s9 CRON Nightly ALERT in preview s9"), notifications.calls)
+        assertEquals(listOf("show session:s9 CRON Nightly ALERT in preview job:j1"), notifications.calls)
     }
 }

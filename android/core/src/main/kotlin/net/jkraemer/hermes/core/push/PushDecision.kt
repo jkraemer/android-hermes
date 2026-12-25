@@ -4,8 +4,20 @@ import kotlin.coroutines.cancellation.CancellationException
 
 enum class Channel { CRON, APPROVALS, REPLIES }
 
-/** A notification to show. The notification with the same [key] is replaced, so one thing never shows twice. */
-data class PushNotification(val key: String, val channel: Channel, val title: String, val text: String, val sessionId: String?)
+/** What a tapped notification opens. */
+sealed interface Opens {
+    /** The chat of the stored session [sessionId]. */
+    data class Chat(val sessionId: String) : Opens
+
+    /** The feed of the cron job [jobId] called [name]. */
+    data class Job(val jobId: String, val name: String) : Opens
+}
+
+/**
+ * A notification to show. The notification with the same [key] is replaced, so one thing never shows twice. [opens]
+ * is what a tap opens; null opens the app as it is.
+ */
+data class PushNotification(val key: String, val channel: Channel, val title: String, val text: String, val opens: Opens?)
 
 sealed interface PushAction {
     data class Show(val notification: PushNotification) : PushAction
@@ -37,17 +49,17 @@ suspend fun decide(
         }
         if (show) {
             val title = if (event.failed) "${event.jobName} failed" else event.jobName
-            PushAction.Show(PushNotification(sessionKey(event.sessionId), Channel.CRON, title, event.text, event.sessionId))
+            PushAction.Show(PushNotification(sessionKey(event.sessionId), Channel.CRON, title, event.text, Opens.Job(event.jobId, event.jobName)))
         } else PushAction.Nothing
     }
     is PushEvent.Approval ->
-        PushAction.Show(PushNotification(requestKey(event.requestId), Channel.APPROVALS, "Approval needed", event.text, event.sessionId))
+        PushAction.Show(PushNotification(requestKey(event.requestId), Channel.APPROVALS, "Approval needed", event.text, Opens.Chat(event.sessionId)))
     is PushEvent.Clarify ->
-        PushAction.Show(PushNotification(requestKey(event.requestId), Channel.APPROVALS, "Hermes has a question", event.text, event.sessionId))
+        PushAction.Show(PushNotification(requestKey(event.requestId), Channel.APPROVALS, "Hermes has a question", event.text, Opens.Chat(event.sessionId)))
     is PushEvent.Resolved -> PushAction.Cancel(requestKey(event.requestId))
     is PushEvent.Reply ->
         if (event.sessionId == openSessionId) PushAction.Nothing
-        else PushAction.Show(PushNotification(sessionKey(event.sessionId), Channel.REPLIES, "Hermes replied", event.text, event.sessionId))
+        else PushAction.Show(PushNotification(sessionKey(event.sessionId), Channel.REPLIES, "Hermes replied", event.text, Opens.Chat(event.sessionId)))
     PushEvent.Test -> PushAction.Show(PushNotification("test", Channel.REPLIES, "Hermes", "Notifications work.", null))
 }
 

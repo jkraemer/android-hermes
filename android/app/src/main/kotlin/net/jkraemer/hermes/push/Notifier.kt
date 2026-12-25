@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import net.jkraemer.hermes.MainActivity
 import net.jkraemer.hermes.core.push.Channel
+import net.jkraemer.hermes.core.push.Opens
 import net.jkraemer.hermes.core.push.PushNotification
 
 /** Where [PushHandler] puts the notifications; the system's notification manager cannot run in plain unit tests. */
@@ -17,7 +18,7 @@ interface Notifications {
     fun cancel(key: String)
 }
 
-/** Shows a push as a system notification that opens its session in [MainActivity] when tapped. */
+/** Shows a push as a system notification that opens its chat or job's feed in [MainActivity] when tapped. */
 class Notifier(private val context: Context) : Notifications {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
@@ -52,8 +53,11 @@ class Notifier(private val context: Context) : Notifications {
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .apply {
-                notification.sessionId?.let { putExtra(EXTRA_SESSION_ID, it) }
-                if (notification.channel == Channel.CRON) putExtra(EXTRA_CRON, true)
+                when (val opens = notification.opens) {
+                    is Opens.Chat -> putExtra(EXTRA_SESSION_ID, opens.sessionId)
+                    is Opens.Job -> putExtra(EXTRA_JOB_ID, opens.jobId).putExtra(EXTRA_JOB_NAME, opens.name)
+                    null -> Unit
+                }
             }
         return PendingIntent.getActivity(context, idOf(notification.key), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
@@ -65,8 +69,11 @@ class Notifier(private val context: Context) : Notifications {
         /** The stored id of the session a tapped notification opens. */
         const val EXTRA_SESSION_ID = "session_id"
 
-        /** Present on the notifications of cron runs, which the chat shows as a report rather than a conversation. */
-        const val EXTRA_CRON = "cron"
+        /** The id of the cron job whose feed a tapped notification opens. */
+        const val EXTRA_JOB_ID = "job_id"
+
+        /** The name of that job, the feed's title. */
+        const val EXTRA_JOB_NAME = "job_name"
     }
 }
 
