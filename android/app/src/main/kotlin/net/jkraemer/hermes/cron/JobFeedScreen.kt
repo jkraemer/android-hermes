@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -45,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.model.State
 import net.jkraemer.hermes.chat.Composer
 import net.jkraemer.hermes.chat.Reply
+import net.jkraemer.hermes.core.cron.FeedStart
 import net.jkraemer.hermes.core.cron.ShownRun
 import net.jkraemer.hermes.core.push.NotificationRule
 import net.jkraemer.hermes.sessions.formatRunTime
@@ -71,7 +75,9 @@ fun JobFeedScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val parsedReplies by viewModel.parsedReplies.collectAsStateWithLifecycle()
+    val start by viewModel.start.collectAsStateWithLifecycle()
     val newest = state.entries.lastOrNull()
+    val listState = rememberLazyListState()
 
     // Saved with the screen, so a recreated screen (a rotation) does not count as shown again, while one that
     // was left for a run's chat and is back does.
@@ -104,9 +110,20 @@ fun JobFeedScreen(
         // The composer floats over the end of the feed, as in a chat.
         val density = LocalDensity.current
         var composerHeight by remember { mutableStateOf(0.dp) }
+        // New posts are read from their start: the feed opens at the oldest unread one's first line rather than at
+        // the end of the newest. The list keeps an item's bottom in place, so the post is laid out at its final height,
+        // parsed, before the jump; the composer's height decides where a post that fits ends up.
+        val firstUnread = (start as? FeedStart.AtRun)?.sessionId
+        val firstUnreadShown = state.entries.firstOrNull { it.sessionId == firstUnread }?.let { it.reply in parsedReplies } == true
+        LaunchedEffect(firstUnread, firstUnreadShown, composerHeight > 0.dp) {
+            if (firstUnread == null || !firstUnreadShown || composerHeight == 0.dp) return@LaunchedEffect
+            // The list runs from the bottom up, newest first.
+            listState.scrollToTop(state.entries.asReversed().indexOfFirst { it.sessionId == firstUnread })
+            viewModel.startShown()
+        }
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
-                state.entries.isNotEmpty() -> Entries(state.entries, parsedReplies, clock, composerHeight, onOpenRun)
+                state.entries.isNotEmpty() -> Entries(state.entries, parsedReplies, clock, composerHeight, listState, onOpenRun)
                 state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center).testTag("feed-loading"))
                 state.failed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Couldn't load the runs", color = MaterialTheme.colorScheme.error)
@@ -137,6 +154,19 @@ fun JobFeedScreen(
     }
 }
 
+/**
+ * Scrolls the bottom-up list so the item at [index] begins at the top: the jump puts the item at the bottom, and
+ * scrolling on by what it is taller or shorter than the room for it lines its top up with the top, though never past
+ * the newest item.
+ */
+private suspend fun LazyListState.scrollToTop(index: Int) {
+    scrollToItem(index)
+    val layout = layoutInfo
+    val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+    val room = layout.viewportEndOffset - layout.viewportStartOffset - layout.beforeContentPadding - layout.afterContentPadding
+    scrollBy((item.size - room).toFloat())
+}
+
 /** The entries from the bottom up, so the feed opens at the newest and older ones arriving late land above it. */
 @Composable
 private fun Entries(
@@ -144,11 +174,13 @@ private fun Entries(
     parsedReplies: Map<String, State.Success>,
     clock: Clock,
     composerHeight: Dp,
+    listState: LazyListState,
     onOpenRun: (String) -> Unit,
 ) {
     val locale = LocalConfiguration.current.locales[0]
     LazyColumn(
         Modifier.fillMaxSize().testTag("job-feed"),
+        listState,
         reverseLayout = true,
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = composerHeight + 8.dp),
         verticalArrangement = spacedBy(24.dp),

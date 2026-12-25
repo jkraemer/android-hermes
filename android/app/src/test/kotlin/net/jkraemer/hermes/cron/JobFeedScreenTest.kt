@@ -6,6 +6,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -98,8 +101,9 @@ class JobFeedScreenTest {
     private val onScreen = mutableStateOf(true)
 
     /** [restoration], when given, sets the content so that a test can emulate the screen being recreated. */
-    private fun show(restoration: StateRestorationTester? = null) {
+    private fun show(restoration: StateRestorationTester? = null, seenUntil: Instant? = null) {
         seen = SeenStore(prefs) { NOW.minusSeconds(30 * 86_400L) }
+        seenUntil?.let { seen.markJobSeen("j1", it) }
         viewModel = JobFeedViewModel(source, "j1", seen, drafts)
         val setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = restoration?.let { it::setContent } ?: compose::setContent
         setContent {
@@ -300,6 +304,86 @@ class JobFeedScreenTest {
         val newest = compose.onNode(hasText("Two new mails.") and hasAnyAncestor(hasTestTag("job-feed")), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val composer = compose.onNodeWithTag("composer-box").fetchSemanticsNode().boundsInRoot
         assertTrue("$newest overlaps the composer $composer", newest.bottom <= composer.top)
+    }
+
+    /** A report several screens long, its paragraphs told apart by [name]. */
+    private fun longReport(name: String) =
+        (1..80).joinToString("\n\n") { "$name paragraph $it says something useful, long enough to wrap over several lines." }
+
+    private fun paragraph(name: String, n: Int) = hasText("$name paragraph $n says", substring = true) and hasAnyAncestor(hasTestTag("job-feed"))
+
+    /** The feed of [jobWithRuns], with [longRuns] reporting a long report each, seen up to [seenUntil]. */
+    private fun showWithLongReports(vararg longRuns: String, seenUntil: Instant, restoration: StateRestorationTester? = null) {
+        jobWithRuns()
+        source.replies = source.replies + longRuns.associateWith { longReport(it) }
+        show(restoration, seenUntil)
+        waitForEntries(3)
+        compose.waitForIdle()
+    }
+
+    /** The post of run [name], whose time begins with [day], begins at the top of the feed: its time, then its first paragraph. */
+    private fun assertStartsAtTheTop(name: String, day: String) {
+        val below = top(hasText("$day ", substring = true) and hasAnyAncestor(hasTestTag("job-feed"))) - compose.onNodeWithTag("job-feed").fetchSemanticsNode().boundsInRoot.top
+        val most = with(compose.density) { 32.dp.toPx() }
+        assertTrue("$name starts $below px below the top, at most $most", below in 0f..most)
+        compose.onNode(paragraph(name, 1)).assertIsDisplayed()
+        compose.onNode(paragraph(name, 80)).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun theFeedOpensAtTheTopOfItsFirstUnreadPost() {
+        showWithLongReports("r4", seenUntil = at(6, 8, 5))
+
+        assertStartsAtTheTop("r4", "Today")
+    }
+
+    @Test
+    fun withSeveralUnreadPostsTheFeedOpensAtTheOldestOne() {
+        showWithLongReports("r2", "r4", seenUntil = at(3, 7, 21))
+
+        assertStartsAtTheTop("r2", "Yesterday")
+        compose.onNode(paragraph("r4", 1)).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aFeedWithNothingUnreadOpensAtItsEnd() {
+        showWithLongReports("r4", seenUntil = at(7, 10, 3))
+
+        compose.onNode(paragraph("r4", 80)).assertIsDisplayed()
+        compose.onNode(paragraph("r4", 1)).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aRecreatedFeedDoesNotJumpToItsFirstUnreadPostAgain() {
+        val restoration = StateRestorationTester(compose)
+        showWithLongReports("r4", seenUntil = at(6, 8, 5), restoration = restoration)
+        compose.onNodeWithTag("job-feed").performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.onNode(paragraph("r4", 80)).assertIsDisplayed()
+
+        // What a rotation does: the screen is composed anew from its saved state, with the same view model.
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        compose.onNode(paragraph("r4", 80)).assertIsDisplayed()
+        compose.onNode(paragraph("r4", 1)).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aFeedComingBackFromARunDoesNotJumpToItsFirstUnreadPostAgain() {
+        showWithLongReports("r4", seenUntil = at(6, 8, 5))
+        compose.onNodeWithTag("job-feed").performScrollToIndex(0)
+        compose.waitForIdle()
+
+        // Away in a run's chat and back: the screen is composed anew, with the same view model.
+        onScreen.value = false
+        compose.waitForIdle()
+        onScreen.value = true
+        compose.waitForIdle()
+        ShadowLooper.idleMainLooper()
+        compose.waitForIdle()
+
+        compose.onNode(paragraph("r4", 1)).assertIsNotDisplayed()
     }
 
     @Test

@@ -16,8 +16,10 @@ import kotlinx.coroutines.sync.withPermit
 import net.jkraemer.hermes.chat.ParsedMarkdown
 import net.jkraemer.hermes.core.cron.CronApi
 import net.jkraemer.hermes.core.cron.CronRun
+import net.jkraemer.hermes.core.cron.FeedStart
 import net.jkraemer.hermes.core.cron.ShownRun
 import net.jkraemer.hermes.core.cron.feedEntries
+import net.jkraemer.hermes.core.cron.feedStart
 import net.jkraemer.hermes.settings.DraftKey
 import net.jkraemer.hermes.settings.DraftStore
 import net.jkraemer.hermes.settings.SeenStore
@@ -31,7 +33,8 @@ data class JobFeedState(val entries: List<ShownRun> = emptyList(), val loading: 
 /**
  * The feed of one cron job: what each of its runs reported. It loads when created; entries appear as their replies
  * arrive, a few read at a time, newest first; the job is marked seen up to the newest one shown. A reply typed but not
- * sent is kept in [drafts] as the job's.
+ * sent is kept in [drafts] as the job's. [start] is where the feed opens, decided from how far the job was seen when
+ * the feed was created.
  */
 class JobFeedViewModel(
     private val source: CronSource,
@@ -55,6 +58,17 @@ class JobFeedViewModel(
 
     /** The replies read so far, by session id, kept across refreshes; a run without one is asked again. */
     private val replies = mutableMapOf<String, String>()
+
+    /** The runs whose reply has been asked for, whether or not they had one. */
+    private val asked = mutableSetOf<String>()
+
+    /** How far the job was seen before this feed, which marks it seen as it shows its runs. */
+    private val seenBefore = seen.jobSeenUntil(jobId) ?: seen.baseline
+
+    private val _start = MutableStateFlow<FeedStart>(FeedStart.Pending)
+
+    /** Where the feed opens: pending until known, and at its end once the screen has been taken to the start. */
+    val start: StateFlow<FeedStart> = _start.asStateFlow()
     private var load: Job? = null
 
     /** Whether the screen has been shown; it loads when created, so only later showings load again. */
@@ -62,6 +76,11 @@ class JobFeedViewModel(
 
     init {
         refresh()
+    }
+
+    /** The screen has been taken to [start]; a screen composed again, as after a run's chat, stays where it is. */
+    fun startShown() {
+        _start.value = FeedStart.AtEnd
     }
 
     /** Reads the job's runs again, and the replies of those not read before. */
@@ -94,8 +113,9 @@ class JobFeedViewModel(
                 for (run in runs) {
                     if (run.archived || run.running || run.sessionId in replies) continue
                     launch {
-                        val reply = reading.withPermit { replyOf(run) } ?: return@launch
-                        replies[run.sessionId] = reply
+                        val reply = reading.withPermit { replyOf(run) }
+                        asked += run.sessionId
+                        if (reply != null) replies[run.sessionId] = reply
                         show(runs)
                     }
                 }
@@ -117,6 +137,7 @@ class JobFeedViewModel(
         val entries = feedEntries(runs, replies)
         entries.forEach { markdown.parse(it.reply) }
         _state.update { it.copy(entries = entries) }
+        if (_start.value == FeedStart.Pending) _start.value = feedStart(runs, (asked - replies.keys).associateWith { null } + replies, seenBefore)
         entries.lastOrNull()?.let { seen.markJobSeen(jobId, it.time) }
     }
 
