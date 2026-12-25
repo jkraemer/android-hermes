@@ -111,10 +111,13 @@ fun JobFeedScreen(
         val density = LocalDensity.current
         var composerHeight by remember { mutableStateOf(0.dp) }
         // New posts are read from their start: the feed opens at the oldest unread one's first line rather than at
-        // the end of the newest. The list keeps an item's bottom in place, so the post is laid out at its final height,
-        // parsed, before the jump; the composer's height decides where a post that fits ends up.
+        // the end of the newest. The list keeps its bottom item's bottom in place, so the unread posts, from that one
+        // to the newest, are laid out at their final height, parsed, before the jump; the composer's height decides
+        // where a post that fits ends up.
         val firstUnread = (start as? FeedStart.AtRun)?.sessionId
-        val firstUnreadShown = state.entries.firstOrNull { it.sessionId == firstUnread }?.let { it.reply in parsedReplies } == true
+        val firstUnreadShown = state.entries.dropWhile { it.sessionId != firstUnread }.let { unread ->
+            unread.isNotEmpty() && unread.all { it.reply in parsedReplies }
+        }
         LaunchedEffect(firstUnread, firstUnreadShown, composerHeight > 0.dp) {
             if (firstUnread == null || !firstUnreadShown || composerHeight == 0.dp) return@LaunchedEffect
             // The list runs from the bottom up, newest first.
@@ -155,16 +158,16 @@ fun JobFeedScreen(
 }
 
 /**
- * Scrolls the bottom-up list so the item at [index] begins at the top: the jump puts the item at the bottom, and
- * scrolling on by what it is taller or shorter than the room for it lines its top up with the top, though never past
- * the newest item.
+ * Scrolls the bottom-up list so the item at [index] begins at the top: the jump brings the item into view, at the
+ * bottom unless too little is above it, and scrolling on by how far its top is from the top lines the two up, though
+ * never past the newest item.
  */
 private suspend fun LazyListState.scrollToTop(index: Int) {
     scrollToItem(index)
     val layout = layoutInfo
     val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return
     val room = layout.viewportEndOffset - layout.viewportStartOffset - layout.beforeContentPadding - layout.afterContentPadding
-    scrollBy((item.size - room).toFloat())
+    scrollBy((item.offset + item.size - room).toFloat())
 }
 
 /** The entries from the bottom up, so the feed opens at the newest and older ones arriving late land above it. */

@@ -346,6 +346,40 @@ class JobFeedScreenTest {
     }
 
     @Test
+    fun aShortFirstUnreadPostStaysAtTheTopAsTheLongerOnesAfterItAreLaidOut() {
+        showWithLongReports("r4", seenUntil = at(3, 7, 21))
+        // Every reply's parse has landed and been laid out.
+        ShadowLooper.idleMainLooper()
+        compose.waitForIdle()
+
+        val below = top(hasText("Yesterday ", substring = true) and hasAnyAncestor(hasTestTag("job-feed"))) - compose.onNodeWithTag("job-feed").fetchSemanticsNode().boundsInRoot.top
+        val most = with(compose.density) { 32.dp.toPx() }
+        assertTrue("the short post starts $below px below the top, at most $most", below in 0f..most)
+        compose.onNode(hasText("Backups done.") and hasAnyAncestor(hasTestTag("job-feed"))).assertIsDisplayed()
+        compose.onNode(paragraph("r4", 80)).assertIsNotDisplayed()
+    }
+
+    @Test
+    fun aShortFirstUnreadPostStaysAtTheTopWhenALongerUnreadOneArrivesLast() {
+        jobWithRuns()
+        source.replies = source.replies + ("r4" to longReport("r4"))
+        val r4 = CompletableDeferred<Unit>()
+        source.runReplyGates = mapOf("r4" to r4)
+        show(seenUntil = at(3, 7, 21))
+        waitForEntries(2)
+        compose.waitForIdle()
+
+        // The last unread reply decides where the feed starts, while that reply's own parse is still to come.
+        r4.complete(Unit)
+        waitForEntries(3)
+        compose.waitForIdle()
+
+        val below = top(hasText("Yesterday ", substring = true) and hasAnyAncestor(hasTestTag("job-feed"))) - compose.onNodeWithTag("job-feed").fetchSemanticsNode().boundsInRoot.top
+        val most = with(compose.density) { 32.dp.toPx() }
+        assertTrue("the short post starts $below px below the top, at most $most", below in 0f..most)
+    }
+
+    @Test
     fun aFeedWithNothingUnreadOpensAtItsEnd() {
         showWithLongReports("r4", seenUntil = at(7, 10, 3))
 

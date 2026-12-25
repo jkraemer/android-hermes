@@ -97,6 +97,9 @@ internal class FakeSource(
     /** When set, final replies wait for it. */
     var replyGate: CompletableDeferred<Unit>? = null
 
+    /** The final replies of these runs, by session id, wait for their own gate. */
+    var runReplyGates: Map<String, CompletableDeferred<Unit>> = emptyMap()
+
     /** The session ids of the replies asked for. */
     val replyCalls = CopyOnWriteArrayList<String>()
 
@@ -160,6 +163,7 @@ internal class FakeSource(
         replyCalls += run.sessionId
         try {
             replyGate?.await()
+            runReplyGates[run.sessionId]?.await()
             if (run.sessionId in failingReplies) throw IOException("reply of ${run.sessionId} failed")
             return replies[run.sessionId]
         } finally {
