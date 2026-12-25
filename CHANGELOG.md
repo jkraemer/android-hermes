@@ -4,6 +4,8 @@ User-visible changes, in the spirit of [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-25
+
 ### Changed
 
 - A job's feed opens at the start of its first unread post.
